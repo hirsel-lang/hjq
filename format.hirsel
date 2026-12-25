@@ -1,0 +1,346 @@
+pub fn val_tostring(v: Value) -> String {
+    match v {
+        Str(s) => clone(s),
+        _ => format_compact(v),
+    }
+}
+
+fn format_html_str(s: String) -> String {
+    let b = string.as_bytes(s)
+    let n = list.len(b)
+    let mut out: Bytes = list.with_capacity(n)
+    for i in 0u64 .. n {
+        let c = b[i]
+        if c == b'<' {
+            list.append(mut out, b"&lt;")
+        } else if c == b'>' {
+            list.append(mut out, b"&gt;")
+        } else if c == b'&' {
+            list.append(mut out, b"&amp;")
+        } else if c == b'\'' {
+            list.append(mut out, b"&apos;")
+        } else if c == b'"' {
+            list.append(mut out, b"&quot;")
+        } else {
+            list.push(mut out, c)
+        }
+    }
+    match string.from_utf8(take out) {
+        Ok(take t) => take t,
+        Error(take bad) => string.lossy_utf8(bad),
+    }
+}
+
+fn is_uri_unreserved(c: u8) -> bool noalloc {
+    (c >= b'A' && c <= b'Z')
+        || (c >= b'a' && c <= b'z')
+        || (c >= b'0' && c <= b'9')
+        || c == b'-'
+        || c == b'_'
+        || c == b'.'
+        || c == b'~'
+}
+
+fn format_uri_str(s: String) -> String {
+    let b = string.as_bytes(s)
+    let n = list.len(b)
+    let digits = b"0123456789ABCDEF"
+    let mut out: Bytes = list.with_capacity(n)
+    for i in 0u64 .. n {
+        let c = b[i]
+        if is_uri_unreserved(c) {
+            list.push(mut out, c)
+        } else {
+            list.push(mut out, b'%')
+            list.push(mut out, digits[int.widen(c >> 4)])
+            list.push(mut out, digits[int.widen(c & 0xF)])
+        }
+    }
+    match string.from_utf8(take out) {
+        Ok(take t) => take t,
+        Error(take bad) => string.lossy_utf8(bad),
+    }
+}
+
+fn hex_nibble(b: u8) -> Option[u8] noalloc {
+    if b >= b'0' && b <= b'9' {
+        Some(b - b'0')
+    } else if b >= b'a' && b <= b'f' {
+        Some(b - b'a' + 10)
+    } else if b >= b'A' && b <= b'F' {
+        Some(b - b'A' + 10)
+    } else {
+        None
+    }
+}
+
+fn format_urid_str(s: String) -> Result[String, EvalError] {
+    let b = string.as_bytes(s)
+    let n = list.len(b)
+    let mut out: Bytes = list.with_capacity(n)
+    let mut i = 0u64
+    while i < n {
+        let c = b[i]
+        if c == b'%' {
+            if i + 2 >= n {
+                return Error(runtime_err(
+                    "string (\(val_preview(Str(clone(s))))) is not a valid uri encoding",
+                ))
+            }
+            match (hex_nibble(b[i + 1]), hex_nibble(b[i + 2])) {
+                (Some(hi), Some(lo)) => {
+                    list.push(mut out, (hi << 4) | lo)
+                    i += 3
+                },
+                _ => {
+                    return Error(runtime_err(
+                        "string (\(val_preview(Str(clone(s))))) is not a valid uri encoding",
+                    ))
+                },
+            }
+        } else {
+            list.push(mut out, c)
+            i += 1
+        }
+    }
+    match string.from_utf8(take out) {
+        Ok(take t) => Ok(take t),
+        Error(
+            _,
+        ) => Error(runtime_err(
+            "string (\(val_preview(Str(clone(s))))) is not a valid uri encoding",
+        )),
+    }
+}
+
+fn format_sh_one(s: String) -> String {
+    let b = string.as_bytes(s)
+    let n = list.len(b)
+    let mut out: Bytes = list.with_capacity(n + 2)
+    list.push(mut out, b'\'')
+    for i in 0u64 .. n {
+        let c = b[i]
+        if c == b'\'' {
+            list.append(mut out, b"'\\''")
+        } else {
+            list.push(mut out, c)
+        }
+    }
+    list.push(mut out, b'\'')
+    match string.from_utf8(take out) {
+        Ok(take t) => take t,
+        Error(take bad) => string.lossy_utf8(bad),
+    }
+}
+
+fn format_csv(v: Value) -> Result[String, EvalError] {
+    let Arr(xs) = v else {
+        return Error(runtime_err(
+            "\(val_type_name(v)) (\(val_preview(v))) cannot be csv-formatted, only array",
+        ))
+    }
+    let mut out: Bytes = list.new()
+    for i in 0u64 .. list.len(xs) {
+        if i > 0 {
+            list.push(mut out, b',')
+        }
+        match view xs[i] {
+            Null => {},
+            Bool(true) => list.append(mut out, b"true"),
+            Bool(false) => list.append(mut out, b"false"),
+            Num(x) => write_jq_number(mut out, x),
+            Str(s) => {
+                list.push(mut out, b'"')
+                let sb = string.as_bytes(s)
+                for j in 0u64 .. list.len(sb) {
+                    if sb[j] == b'"' {
+                        list.append(mut out, b"\"\"")
+                    } else {
+                        list.push(mut out, sb[j])
+                    }
+                }
+                list.push(mut out, b'"')
+            },
+            other => {
+                return Error(runtime_err(
+                    "\(val_type_name(other)) (\(val_preview(other))) is not valid in a csv row",
+                ))
+            },
+        }
+    }
+    match string.from_utf8(take out) {
+        Ok(take t) => Ok(take t),
+        Error(take bad) => Ok(string.lossy_utf8(bad)),
+    }
+}
+
+fn format_tsv(v: Value) -> Result[String, EvalError] {
+    let Arr(xs) = v else {
+        return Error(runtime_err(
+            "\(val_type_name(v)) (\(val_preview(v))) cannot be tsv-formatted, only array",
+        ))
+    }
+    let mut out: Bytes = list.new()
+    for i in 0u64 .. list.len(xs) {
+        if i > 0 {
+            list.push(mut out, b'\t')
+        }
+        match view xs[i] {
+            Null => {},
+            Bool(true) => list.append(mut out, b"true"),
+            Bool(false) => list.append(mut out, b"false"),
+            Num(x) => write_jq_number(mut out, x),
+            Str(s) => {
+                let sb = string.as_bytes(s)
+                for j in 0u64 .. list.len(sb) {
+                    let c = sb[j]
+                    if c == b'\t' {
+                        list.append(mut out, b"\\t")
+                    } else if c == b'\r' {
+                        list.append(mut out, b"\\r")
+                    } else if c == b'\n' {
+                        list.append(mut out, b"\\n")
+                    } else if c == b'\\' {
+                        list.append(mut out, b"\\\\")
+                    } else {
+                        list.push(mut out, c)
+                    }
+                }
+            },
+            other => {
+                return Error(runtime_err(
+                    "\(val_type_name(other)) (\(val_preview(other))) is not valid in a tsv row",
+                ))
+            },
+        }
+    }
+    match string.from_utf8(take out) {
+        Ok(take t) => Ok(take t),
+        Error(take bad) => Ok(string.lossy_utf8(bad)),
+    }
+}
+
+fn format_sh(v: Value) -> Result[String, EvalError] {
+    match v {
+        Arr(xs) => {
+            let mut out = string.new()
+            for i in 0u64 .. list.len(xs) {
+                if i > 0 {
+                    string.push_char(mut out, ' ')
+                }
+                match view xs[i] {
+                    Null | Bool(_) | Num(_) | Str(_) => {
+                        string.push(mut out, format_sh_one(val_tostring(xs[i])))
+                    },
+                    other => {
+                        return Error(runtime_err(
+                            "\(val_type_name(other)) (\(val_preview(other))) cannot be escaped for shell",
+                        ))
+                    },
+                }
+            }
+            Ok(take out)
+        },
+        Null | Bool(_) | Num(_) | Str(_) => Ok(format_sh_one(val_tostring(v))),
+        other => Error(runtime_err(
+            "\(val_type_name(other)) (\(val_preview(other))) cannot be escaped for shell",
+        )),
+    }
+}
+
+fn b64_val(c: u8) -> i32 noalloc {
+    if c >= b'A' && c <= b'Z' {
+        int.widen(c - b'A')
+    } else if c >= b'a' && c <= b'z' {
+        int.widen(c - b'a') + 26
+    } else if c >= b'0' && c <= b'9' {
+        int.widen(c - b'0') + 52
+    } else if c == b'+' {
+        62
+    } else if c == b'/' {
+        63
+    } else {
+        -1
+    }
+}
+
+fn decode_base64_jq(s: String) -> Result[String, EvalError] {
+    let b = string.as_bytes(s)
+    let n = list.len(b)
+    if n % 4 != 0 {
+        return Error(runtime_err("string (\(val_preview(Str(clone(s))))) is not valid base64 data"))
+    }
+    let mut out: Bytes = list.with_capacity(n / 4 * 3)
+    let mut i = 0u64
+    while i < n {
+        let c0 = b[i]
+        let c1 = b[i + 1]
+        let c2 = b[i + 2]
+        let c3 = b[i + 3]
+        let v0 = b64_val(c0)
+        let v1 = b64_val(c1)
+        if v0 < 0 || v1 < 0 {
+            return Error(runtime_err(
+                "string (\(val_preview(Str(clone(s))))) is not valid base64 data",
+            ))
+        }
+        list.push(mut out, int.truncate(((v0 << 2) | (v1 >> 4)) & 0xFF))
+        if c2 == b'=' {
+            if c3 != b'=' || i + 4 != n {
+                return Error(runtime_err(
+                    "string (\(val_preview(Str(clone(s))))) is not valid base64 data",
+                ))
+            }
+        } else {
+            let v2 = b64_val(c2)
+            if v2 < 0 {
+                return Error(runtime_err(
+                    "string (\(val_preview(Str(clone(s))))) is not valid base64 data",
+                ))
+            }
+            list.push(mut out, int.truncate((((v1 & 0xF) << 4) | (v2 >> 2)) & 0xFF))
+            if c3 == b'=' {
+                if i + 4 != n {
+                    return Error(runtime_err(
+                        "string (\(val_preview(Str(clone(s))))) is not valid base64 data",
+                    ))
+                }
+            } else {
+                let v3 = b64_val(c3)
+                if v3 < 0 {
+                    return Error(runtime_err(
+                        "string (\(val_preview(Str(clone(s))))) is not valid base64 data",
+                    ))
+                }
+                list.push(mut out, int.truncate((((v2 & 3) << 6) | v3) & 0xFF))
+            }
+        }
+        i += 4
+    }
+    Ok(std.utf8.lossy(out))
+}
+
+pub fn apply_format(kind: FmtKind, v: Value) -> Result[String, EvalError] {
+    match kind {
+        FmtText => Ok(val_tostring(v)),
+        FmtJson => Ok(format_compact(v)),
+        FmtHtml => Ok(format_html_str(val_tostring(v))),
+        FmtUri => Ok(format_uri_str(val_tostring(v))),
+        FmtUrid => format_urid_str(val_tostring(v)),
+        FmtCsv => format_csv(v),
+        FmtTsv => format_tsv(v),
+        FmtSh => format_sh(v),
+        FmtBase64 => {
+            let s = val_tostring(v)
+            let mut out = string.new()
+            std.base64.encode(mut out, string.as_bytes(s))
+            Ok(take out)
+        },
+        FmtBase64d => match v {
+            Str(s) => decode_base64_jq(s),
+            _ => Error(runtime_err(
+                "\(val_type_name(v)) (\(val_preview(v))) cannot be base64-decoded, only string",
+            )),
+        },
+    }
+}

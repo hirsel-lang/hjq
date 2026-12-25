@@ -1,0 +1,2157 @@
+pub fn all_builtin_specs() -> List[String] {
+    [
+        "empty/0",
+        "not/0",
+        "select/1",
+        "error/0",
+        "error/1",
+        "halt/0",
+        "halt_error/0",
+        "halt_error/1",
+        "debug/0",
+        "debug/1",
+        "builtins/0",
+        "have_decnum/0",
+        "env/0",
+        "input/0",
+        "inputs/0",
+        "input_line_number/0",
+        "input_filename/0",
+        "type/0",
+        "length/0",
+        "utf8bytelength/0",
+        "arrays/0",
+        "objects/0",
+        "iterables/0",
+        "booleans/0",
+        "numbers/0",
+        "normals/0",
+        "finites/0",
+        "strings/0",
+        "nulls/0",
+        "values/0",
+        "scalars/0",
+        "isnan/0",
+        "isinfinite/0",
+        "isfinite/0",
+        "isnormal/0",
+        "infinite/0",
+        "nan/0",
+        "keys/0",
+        "keys_unsorted/0",
+        "has/1",
+        "in/1",
+        "map/1",
+        "map_values/1",
+        "to_entries/0",
+        "from_entries/0",
+        "with_entries/1",
+        "add/0",
+        "add/1",
+        "any/0",
+        "any/1",
+        "any/2",
+        "all/0",
+        "all/1",
+        "all/2",
+        "flatten/0",
+        "flatten/1",
+        "reverse/0",
+        "sort/0",
+        "sort_by/1",
+        "group_by/1",
+        "min/0",
+        "min_by/1",
+        "max/0",
+        "max_by/1",
+        "unique/0",
+        "unique_by/1",
+        "bsearch/1",
+        "contains/1",
+        "inside/1",
+        "indices/1",
+        "index/1",
+        "rindex/1",
+        "transpose/0",
+        "combinations/0",
+        "combinations/1",
+        "range/1",
+        "range/2",
+        "range/3",
+        "first/0",
+        "first/1",
+        "last/0",
+        "last/1",
+        "nth/1",
+        "nth/2",
+        "limit/2",
+        "skip/2",
+        "isempty/1",
+        "while/2",
+        "until/2",
+        "repeat/1",
+        "recurse/0",
+        "recurse/1",
+        "recurse/2",
+        "recurse_down/0",
+        "walk/1",
+        "path/1",
+        "paths/0",
+        "paths/1",
+        "leaf_paths/0",
+        "getpath/1",
+        "setpath/2",
+        "delpaths/1",
+        "del/1",
+        "pick/1",
+        "INDEX/1",
+        "INDEX/2",
+        "JOIN/2",
+        "JOIN/3",
+        "JOIN/4",
+        "IN/1",
+        "IN/2",
+        "tostring/0",
+        "tonumber/0",
+        "toboolean/0",
+        "tojson/0",
+        "fromjson/0",
+        "ascii_downcase/0",
+        "ascii_upcase/0",
+        "explode/0",
+        "implode/0",
+        "split/1",
+        "split/2",
+        "join/1",
+        "startswith/1",
+        "endswith/1",
+        "ltrimstr/1",
+        "rtrimstr/1",
+        "trim/0",
+        "ltrim/0",
+        "rtrim/0",
+        "trimstr/1",
+        "ascii/0",
+        "abs/0",
+        "fabs/0",
+        "floor/0",
+        "ceil/0",
+        "round/0",
+        "trunc/0",
+        "sqrt/0",
+        "cbrt/0",
+        "sin/0",
+        "cos/0",
+        "tan/0",
+        "asin/0",
+        "acos/0",
+        "atan/0",
+        "atan2/2",
+        "sinh/0",
+        "cosh/0",
+        "tanh/0",
+        "asinh/0",
+        "acosh/0",
+        "atanh/0",
+        "exp/0",
+        "exp2/0",
+        "expm1/0",
+        "exp10/0",
+        "log/0",
+        "log2/0",
+        "log10/0",
+        "log1p/0",
+        "logb/0",
+        "pow/2",
+        "pow10/0",
+        "hypot/2",
+        "fmod/2",
+        "remainder/2",
+        "fmax/2",
+        "fmin/2",
+        "fdim/2",
+        "fma/3",
+        "copysign/2",
+        "ldexp/2",
+        "scalbln/2",
+        "nearbyint/0",
+        "rint/0",
+        "drem/2",
+        "test/1",
+        "test/2",
+        "match/1",
+        "match/2",
+        "capture/1",
+        "capture/2",
+        "scan/1",
+        "scan/2",
+        "splits/1",
+        "splits/2",
+        "sub/2",
+        "sub/3",
+        "gsub/2",
+        "gsub/3",
+        "gmtime/0",
+        "localtime/0",
+        "mktime/0",
+        "todate/0",
+        "todateiso8601/0",
+        "fromdate/0",
+        "fromdateiso8601/0",
+        "strftime/1",
+        "strflocaltime/1",
+        "strptime/1",
+    ]
+}
+
+pub fn is_builtin(name: String, arity: u64) -> bool {
+    if name == "_strindices" && arity == 1 {
+        return true
+    }
+    let key = "\(name)/\(arity)"
+    let specs = all_builtin_specs()
+    for i in 0u64 .. list.len(specs) {
+        if specs[i] == key {
+            return true
+        }
+    }
+    false
+}
+
+fn flatten_into(xs: List[Value], depth: i64, mut out: List[Value]) {
+    for i in 0u64 .. list.len(xs) {
+        if depth != 0 {
+            if let Arr(sub) = view xs[i] {
+                let next_d = if depth < 0 {
+                    -1
+                } else {
+                    depth - 1
+                }
+                flatten_into(sub, next_d, mut out)
+                continue
+            }
+        }
+        list.push(mut out, val_clone(xs[i]))
+    }
+}
+
+fn eval_walk(
+    prog: Program,
+    f_expr: u64,
+    v: Value,
+    env: EnvRef,
+    mut st: EvalState,
+    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
+) -> Result[Flow, EvalError] {
+    match v {
+        Arr(xs) => {
+            let mut next_arr: List[Value] = list.with_capacity(list.len(xs))
+            for i in 0u64 .. list.len(xs) {
+                let mut got: Option[Value] = None
+                let _ = eval_walk(
+                    prog,
+                    f_expr,
+                    xs[i],
+                    env,
+                    mut st,
+                    scoped fn(mut st: EvalState, take wv: Value) -> Result[Flow, EvalError] {
+                        got = Some(take wv)
+                        Ok(FlowNext)
+                    },
+                )?
+                if let Some(take wv) = take got {
+                    list.push(mut next_arr, take wv)
+                }
+            }
+            eval_expr(prog, f_expr, Arr(take next_arr), env, mut st, emit)
+        },
+        Obj(o) => {
+            let mut next_obj = obj_empty()
+            for i in 0u64 .. list.len(o.entries) {
+                let mut got: Option[Value] = None
+                let _ = eval_walk(
+                    prog,
+                    f_expr,
+                    o.entries[i].val,
+                    env,
+                    mut st,
+                    scoped fn(mut st: EvalState, take wv: Value) -> Result[Flow, EvalError] {
+                        got = Some(take wv)
+                        Ok(FlowNext)
+                    },
+                )?
+                if let Some(take wv) = take got {
+                    obj_set(mut next_obj, clone(o.entries[i].key), take wv)
+                }
+            }
+            eval_expr(prog, f_expr, Obj(take next_obj), env, mut st, emit)
+        },
+        other => eval_expr(prog, f_expr, other, env, mut st, emit),
+    }
+}
+
+fn eval_recurse_custom(
+    prog: Program,
+    f_expr: u64,
+    cond_opt: Option[u64],
+    v: Value,
+    env: EnvRef,
+    mut st: EvalState,
+    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
+) -> Result[Flow, EvalError] {
+    let fl = emit(mut st, val_clone(v))?
+    if fl != FlowNext {
+        return Ok(fl)
+    }
+    let nexts = match eval_collect(prog, f_expr, v, env, mut st) {
+        Ok(take xs) => take xs,
+        Error(RuntimeErr(_)) => return Ok(FlowNext),
+        Error(take e) => return Error(take e),
+    }
+    for i in 0u64 .. list.len(nexts) {
+        let keep = match cond_opt {
+            Some(ce) => {
+                let cv = eval_single(prog, ce, nexts[i], env, mut st)?
+                val_truthy(cv)
+            },
+            None => true,
+        }
+        if keep {
+            let rfl = eval_recurse_custom(prog, f_expr, cond_opt, nexts[i], env, mut st, emit)?
+            if rfl != FlowNext {
+                return Ok(rfl)
+            }
+        }
+    }
+    Ok(FlowNext)
+}
+
+fn emit_all_paths(
+    v: Value,
+    prefix: List[Value],
+    only_leaves: bool,
+    prog: Program,
+    filter_opt: Option[u64],
+    env: EnvRef,
+    mut st: EvalState,
+    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
+) -> Result[Flow, EvalError] {
+    match v {
+        Arr(xs) => {
+            for i in 0u64 .. list.len(xs) {
+                let mut child = val_clone_list(prefix)
+                list.push(mut child, Num(float.from_int(i)))
+                let is_leaf = match view xs[i] {
+                    Arr(_) | Obj(_) => false,
+                    _ => true,
+                }
+                if !only_leaves || is_leaf {
+                    let keep = match filter_opt {
+                        Some(fe) => {
+                            let cv = eval_single(prog, fe, xs[i], env, mut st)?
+                            val_truthy(cv)
+                        },
+                        None => true,
+                    }
+                    if keep {
+                        let fl = emit(mut st, Arr(val_clone_list(child)))?
+                        if fl != FlowNext {
+                            return Ok(fl)
+                        }
+                    }
+                }
+                let fl = emit_all_paths(
+                    xs[i],
+                    child,
+                    only_leaves,
+                    prog,
+                    filter_opt,
+                    env,
+                    mut st,
+                    emit,
+                )?
+                if fl != FlowNext {
+                    return Ok(fl)
+                }
+            }
+            Ok(FlowNext)
+        },
+        Obj(o) => {
+            for i in 0u64 .. list.len(o.entries) {
+                let mut child = val_clone_list(prefix)
+                list.push(mut child, Str(clone(o.entries[i].key)))
+                let is_leaf = match view o.entries[i].val {
+                    Arr(_) | Obj(_) => false,
+                    _ => true,
+                }
+                if !only_leaves || is_leaf {
+                    let keep = match filter_opt {
+                        Some(fe) => {
+                            let cv = eval_single(prog, fe, o.entries[i].val, env, mut st)?
+                            val_truthy(cv)
+                        },
+                        None => true,
+                    }
+                    if keep {
+                        let fl = emit(mut st, Arr(val_clone_list(child)))?
+                        if fl != FlowNext {
+                            return Ok(fl)
+                        }
+                    }
+                }
+                let fl = emit_all_paths(
+                    o.entries[i].val,
+                    child,
+                    only_leaves,
+                    prog,
+                    filter_opt,
+                    env,
+                    mut st,
+                    emit,
+                )?
+                if fl != FlowNext {
+                    return Ok(fl)
+                }
+            }
+            Ok(FlowNext)
+        },
+        _ => Ok(FlowNext),
+    }
+}
+
+fn emit_combinations_rec(
+    arrays: List[List[Value]],
+    idx: u64,
+    mut acc: List[Value],
+    mut st: EvalState,
+    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
+) -> Result[Flow, EvalError] {
+    if idx >= list.len(arrays) {
+        return emit(mut st, Arr(val_clone_list(acc)))
+    }
+    let row = view arrays[idx]
+    for i in 0u64 .. list.len(row) {
+        list.push(mut acc, val_clone(row[i]))
+        let fl = emit_combinations_rec(arrays, idx + 1, mut acc, mut st, emit)?
+        let _ = list.pop(mut acc)
+        if fl != FlowNext {
+            return Ok(fl)
+        }
+    }
+    Ok(FlowNext)
+}
+
+fn sort_keyed_indices(keys: List[Value]) -> List[u64] {
+    let n = list.len(keys)
+    let mut idxs: List[u64] = list.with_capacity(n)
+    for i in 0u64 .. n {
+        list.push(mut idxs, i)
+    }
+    list.sort(
+        mut idxs,
+        scoped fn(ai: u64, bi: u64) -> Order {
+            let c = val_cmp(keys[ai], keys[bi])
+            if c == Equal {
+                order.cmp(ai, bi)
+            } else {
+                c
+            }
+        },
+    )
+    take idxs
+}
+
+fn compute_sort_keys(
+    prog: Program,
+    key_expr: u64,
+    xs: List[Value],
+    env: EnvRef,
+    mut st: EvalState,
+) -> Result[List[Value], EvalError] {
+    let n = list.len(xs)
+    let mut keys: List[Value] = list.with_capacity(n)
+    for i in 0u64 .. n {
+        let kv = eval_collect(prog, key_expr, xs[i], env, mut st)?
+        list.push(mut keys, Arr(take kv))
+    }
+    Ok(take keys)
+}
+
+pub fn eval_builtin(
+    prog: Program,
+    name: String,
+    args: List[u64],
+    input: Value,
+    env: EnvRef,
+    mut st: EvalState,
+    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
+) -> Result[Flow, EvalError] {
+    let arity = list.len(args)
+    if name == "empty" && arity == 0 {
+        return Ok(FlowNext)
+    }
+    if name == "not" && arity == 0 {
+        return emit(mut st, Bool(!val_truthy(input)))
+    }
+    if name == "select" && arity == 1 {
+        return eval_expr(
+            prog,
+            args[0],
+            input,
+            env,
+            mut st,
+            scoped fn(mut st: EvalState, take cv: Value) -> Result[Flow, EvalError] {
+                if val_truthy(cv) {
+                    emit(mut st, val_clone(input))
+                } else {
+                    Ok(FlowNext)
+                }
+            },
+        )
+    }
+    if name == "error" && arity == 0 {
+        return Error(RuntimeErr(val_clone(input)))
+    }
+    if name == "error" && arity == 1 {
+        let vals = eval_collect(prog, args[0], input, env, mut st)?
+        if list.len(vals) == 0 {
+            return Ok(FlowNext)
+        }
+        return Error(RuntimeErr(val_clone(vals[0])))
+    }
+    if name == "halt" && arity == 0 {
+        return Ok(FlowHalt(0))
+    }
+    if name == "halt_error" && arity == 0 {
+        return Error(HaltErr(5, Some(val_clone(input))))
+    }
+    if name == "halt_error" && arity == 1 {
+        let nv = eval_single(prog, args[0], input, env, mut st)?
+        let code: u8 = match nv {
+            Num(x) => int.truncate(clamp_to_i64(x)),
+            _ => 5,
+        }
+        return Error(HaltErr(code, Some(val_clone(input))))
+    }
+    if name == "debug" && arity == 0 {
+        return emit(mut st, val_clone(input))
+    }
+    if name == "debug" && arity == 1 {
+        let _ = eval_collect(prog, args[0], input, env, mut st)?
+        return emit(mut st, val_clone(input))
+    }
+    if name == "builtins" && arity == 0 {
+        let specs = all_builtin_specs()
+        let mut out: List[Value] = list.with_capacity(list.len(specs))
+        for i in 0u64 .. list.len(specs) {
+            list.push(mut out, Str(clone(specs[i])))
+        }
+        return emit(mut st, Arr(take out))
+    }
+    if name == "have_decnum" && arity == 0 {
+        return emit(mut st, Bool(false))
+    }
+    if name == "env" && arity == 0 {
+        return emit(mut st, Obj(obj_empty()))
+    }
+    if name == "input" && arity == 0 {
+        if st.input_pos < list.len(st.inputs) {
+            let idx = st.input_pos
+            st.input_pos += 1
+            let v = val_clone(st.inputs[idx])
+            return emit(mut st, take v)
+        }
+        return Error(runtime_err("break"))
+    }
+    if name == "inputs" && arity == 0 {
+        while st.input_pos < list.len(st.inputs) {
+            let idx = st.input_pos
+            st.input_pos += 1
+            let v = val_clone(st.inputs[idx])
+            let fl = emit(mut st, take v)?
+            if fl != FlowNext {
+                return Ok(fl)
+            }
+        }
+        return Ok(FlowNext)
+    }
+    if name == "input_line_number" && arity == 0 {
+        let ln = st.input_line_number
+        return emit(mut st, Num(float.from_int(ln)))
+    }
+    if name == "input_filename" && arity == 0 {
+        return match view st.input_filename {
+            Some(f) => emit(mut st, Str(clone(f))),
+            None => emit(mut st, Null),
+        }
+    }
+    if name == "type" && arity == 0 {
+        return emit(mut st, Str(val_type_name(input)))
+    }
+    if name == "length" && arity == 0 {
+        return match input {
+            Null => emit(mut st, Num(0.0)),
+            Str(s) => emit(mut st, Num(float.from_int(str_char_len(s)))),
+            Arr(xs) => emit(mut st, Num(float.from_int(list.len(xs)))),
+            Obj(o) => emit(mut st, Num(float.from_int(list.len(o.entries)))),
+            Num(x) => emit(mut st, Num(float.abs(x))),
+            Bool(_) => Error(runtime_err("boolean (\(val_preview(input))) has no length")),
+        }
+    }
+    if name == "utf8bytelength" && arity == 0 {
+        return match input {
+            Str(s) => emit(mut st, Num(float.from_int(string.byte_len(s)))),
+            _ => Error(runtime_err(
+                "\(val_type_name(input)) (\(val_preview(input))) only strings have UTF-8 byte length",
+            )),
+        }
+    }
+    if name == "arrays" && arity == 0 {
+        if let Arr(_) = input {
+            return emit(mut st, val_clone(input))
+        }
+        return Ok(FlowNext)
+    }
+    if name == "objects" && arity == 0 {
+        if let Obj(_) = input {
+            return emit(mut st, val_clone(input))
+        }
+        return Ok(FlowNext)
+    }
+    if name == "iterables" && arity == 0 {
+        match input {
+            Arr(_) | Obj(_) => return emit(mut st, val_clone(input)),
+            _ => return Ok(FlowNext),
+        }
+    }
+    if name == "booleans" && arity == 0 {
+        if let Bool(_) = input {
+            return emit(mut st, val_clone(input))
+        }
+        return Ok(FlowNext)
+    }
+    if name == "numbers" && arity == 0 {
+        if let Num(_) = input {
+            return emit(mut st, val_clone(input))
+        }
+        return Ok(FlowNext)
+    }
+    if name == "normals" && arity == 0 {
+        if let Num(x) = input {
+            if float.is_normal(x) {
+                return emit(mut st, Num(x))
+            }
+        }
+        return Ok(FlowNext)
+    }
+    if name == "finites" && arity == 0 {
+        if let Num(x) = input {
+            if float.is_finite(x) {
+                return emit(mut st, Num(x))
+            }
+        }
+        return Ok(FlowNext)
+    }
+    if name == "strings" && arity == 0 {
+        if let Str(_) = input {
+            return emit(mut st, val_clone(input))
+        }
+        return Ok(FlowNext)
+    }
+    if name == "nulls" && arity == 0 {
+        if let Null = input {
+            return emit(mut st, Null)
+        }
+        return Ok(FlowNext)
+    }
+    if name == "values" && arity == 0 {
+        if let Null = input {
+            return Ok(FlowNext)
+        }
+        return emit(mut st, val_clone(input))
+    }
+    if name == "scalars" && arity == 0 {
+        match input {
+            Arr(_) | Obj(_) => return Ok(FlowNext),
+            _ => return emit(mut st, val_clone(input)),
+        }
+    }
+    if name == "isnan" && arity == 0 {
+        return match input {
+            Num(x) => emit(mut st, Bool(float.is_nan(x))),
+            _ => emit(mut st, Bool(false)),
+        }
+    }
+    if name == "isinfinite" && arity == 0 {
+        return match input {
+            Num(x) => emit(mut st, Bool(float.is_infinite(x))),
+            _ => emit(mut st, Bool(false)),
+        }
+    }
+    if name == "isfinite" && arity == 0 {
+        return match input {
+            Num(x) => emit(mut st, Bool(float.is_finite(x))),
+            _ => emit(mut st, Bool(false)),
+        }
+    }
+    if name == "isnormal" && arity == 0 {
+        return match input {
+            Num(x) => emit(mut st, Bool(float.is_normal(x))),
+            _ => emit(mut st, Bool(false)),
+        }
+    }
+    if name == "infinite" && arity == 0 {
+        return emit(mut st, Num(f64_inf()))
+    }
+    if name == "nan" && arity == 0 {
+        return emit(mut st, Num(f64_nan()))
+    }
+    if name == "keys" && arity == 0 {
+        return match input {
+            Arr(xs) => {
+                let n = list.len(xs)
+                let mut out: List[Value] = list.with_capacity(n)
+                for i in 0u64 .. n {
+                    list.push(mut out, Num(float.from_int(i)))
+                }
+                emit(mut st, Arr(take out))
+            },
+            Obj(o) => {
+                let ord = obj_sorted_indices(o)
+                let mut out: List[Value] = list.with_capacity(list.len(ord))
+                for i in 0u64 .. list.len(ord) {
+                    list.push(mut out, Str(clone(o.entries[ord[i]].key)))
+                }
+                emit(mut st, Arr(take out))
+            },
+            _ => Error(runtime_err("\(val_type_name(input)) (\(val_preview(input))) has no keys")),
+        }
+    }
+    if name == "keys_unsorted" && arity == 0 {
+        return match input {
+            Arr(xs) => {
+                let n = list.len(xs)
+                let mut out: List[Value] = list.with_capacity(n)
+                for i in 0u64 .. n {
+                    list.push(mut out, Num(float.from_int(i)))
+                }
+                emit(mut st, Arr(take out))
+            },
+            Obj(o) => {
+                let n = list.len(o.entries)
+                let mut out: List[Value] = list.with_capacity(n)
+                for i in 0u64 .. n {
+                    list.push(mut out, Str(clone(o.entries[i].key)))
+                }
+                emit(mut st, Arr(take out))
+            },
+            _ => Error(runtime_err("\(val_type_name(input)) (\(val_preview(input))) has no keys")),
+        }
+    }
+    if name == "has" && arity == 1 {
+        let keys = eval_collect(prog, args[0], input, env, mut st)?
+        for i in 0u64 .. list.len(keys) {
+            let res = match (view input, view keys[i]) {
+                (Obj(o), Str(k)) => obj_has(o, k),
+                (Arr(xs), Num(x)) => {
+                    if float.is_nan(x) || !float.is_finite(x) {
+                        false
+                    } else {
+                        match f64_to_i64(float.trunc(x)) {
+                            Ok(iv) => {
+                                let idx: i64 = iv
+                                idx >= 0 && int.narrow(idx) < list.len(xs)
+                            },
+                            Error(_) => false,
+                        }
+                    }
+                },
+                (a, b) => {
+                    return Error(runtime_err(
+                        "Cannot check whether \(val_type_name(a)) has a \(val_type_name(b)) key",
+                    ))
+                },
+            }
+            let fl = emit(mut st, Bool(res))?
+            if fl != FlowNext {
+                return Ok(fl)
+            }
+        }
+        return Ok(FlowNext)
+    }
+    if name == "in" && arity == 1 {
+        let containers = eval_collect(prog, args[0], input, env, mut st)?
+        for i in 0u64 .. list.len(containers) {
+            let res = match (view containers[i], view input) {
+                (Obj(o), Str(k)) => obj_has(o, k),
+                (Arr(xs), Num(x)) => {
+                    if float.is_nan(x) || !float.is_finite(x) {
+                        false
+                    } else {
+                        match f64_to_i64(float.trunc(x)) {
+                            Ok(iv) => {
+                                let idx: i64 = iv
+                                idx >= 0 && int.narrow(idx) < list.len(xs)
+                            },
+                            Error(_) => false,
+                        }
+                    }
+                },
+                (a, b) => {
+                    return Error(runtime_err(
+                        "Cannot check whether \(val_type_name(a)) has a \(val_type_name(b)) key",
+                    ))
+                },
+            }
+            let fl = emit(mut st, Bool(res))?
+            if fl != FlowNext {
+                return Ok(fl)
+            }
+        }
+        return Ok(FlowNext)
+    }
+    if name == "map" && arity == 1 {
+        let mut out: List[Value] = list.new()
+        match input {
+            Arr(xs) => {
+                for i in 0u64 .. list.len(xs) {
+                    let fl = eval_expr(
+                        prog,
+                        args[0],
+                        xs[i],
+                        env,
+                        mut st,
+                        scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+                            list.push(mut out, take v)
+                            Ok(FlowNext)
+                        },
+                    )?
+                    if fl != FlowNext {
+                        return Ok(fl)
+                    }
+                }
+                return emit(mut st, Arr(take out))
+            },
+            Obj(o) => {
+                for i in 0u64 .. list.len(o.entries) {
+                    let fl = eval_expr(
+                        prog,
+                        args[0],
+                        o.entries[i].val,
+                        env,
+                        mut st,
+                        scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+                            list.push(mut out, take v)
+                            Ok(FlowNext)
+                        },
+                    )?
+                    if fl != FlowNext {
+                        return Ok(fl)
+                    }
+                }
+                return emit(mut st, Arr(take out))
+            },
+            _ => {
+                return Error(runtime_err(
+                    "Cannot iterate over \(val_type_name(input)) (\(val_preview(input)))",
+                ))
+            },
+        }
+    }
+    if name == "map_values" && arity == 1 {
+        match input {
+            Arr(xs) => {
+                let mut out: List[Value] = list.with_capacity(list.len(xs))
+                for i in 0u64 .. list.len(xs) {
+                    let mut got: Option[Value] = None
+                    let fl = eval_expr(
+                        prog,
+                        args[0],
+                        xs[i],
+                        env,
+                        mut st,
+                        scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+                            got = Some(take v)
+                            Ok(FlowBreak("__internal_mv__"))
+                        },
+                    )?
+                    if let FlowHalt(c) = fl {
+                        return Ok(FlowHalt(c))
+                    }
+                    if let Some(take v) = take got {
+                        list.push(mut out, take v)
+                    }
+                }
+                return emit(mut st, Arr(take out))
+            },
+            Obj(o) => {
+                let mut out = obj_empty()
+                for i in 0u64 .. list.len(o.entries) {
+                    let mut got: Option[Value] = None
+                    let fl = eval_expr(
+                        prog,
+                        args[0],
+                        o.entries[i].val,
+                        env,
+                        mut st,
+                        scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+                            got = Some(take v)
+                            Ok(FlowBreak("__internal_mv__"))
+                        },
+                    )?
+                    if let FlowHalt(c) = fl {
+                        return Ok(FlowHalt(c))
+                    }
+                    if let Some(take v) = take got {
+                        obj_set(mut out, clone(o.entries[i].key), take v)
+                    }
+                }
+                return emit(mut st, Obj(take out))
+            },
+            _ => {
+                return Error(runtime_err(
+                    "Cannot iterate over \(val_type_name(input)) (\(val_preview(input)))",
+                ))
+            },
+        }
+    }
+    if name == "to_entries" && arity == 0 {
+        return match input {
+            Obj(o) => {
+                let n = list.len(o.entries)
+                let mut out: List[Value] = list.with_capacity(n)
+                for i in 0u64 .. n {
+                    let mut e = obj_empty()
+                    obj_set(mut e, "key", Str(clone(o.entries[i].key)))
+                    obj_set(mut e, "value", val_clone(o.entries[i].val))
+                    list.push(mut out, Obj(take e))
+                }
+                emit(mut st, Arr(take out))
+            },
+            Arr(xs) => {
+                let n = list.len(xs)
+                let mut out: List[Value] = list.with_capacity(n)
+                for i in 0u64 .. n {
+                    let mut e = obj_empty()
+                    obj_set(mut e, "key", Num(float.from_int(i)))
+                    obj_set(mut e, "value", val_clone(xs[i]))
+                    list.push(mut out, Obj(take e))
+                }
+                emit(mut st, Arr(take out))
+            },
+            _ => Error(runtime_err("\(val_type_name(input)) (\(val_preview(input))) has no keys")),
+        }
+    }
+    if name == "from_entries" && arity == 0 {
+        let Arr(xs) = input else {
+            return Error(runtime_err(
+                "Cannot iterate over \(val_type_name(input)) (\(val_preview(input)))",
+            ))
+        }
+        let mut out = obj_empty()
+        for i in 0u64 .. list.len(xs) {
+            let Obj(e) = view xs[i] else {
+                return Error(runtime_err("Cannot index \(val_type_name(xs[i])) with string"))
+            }
+            let kv = match obj_get(e, "key") {
+                Some(take v) => take v,
+                None => match obj_get(e, "Key") {
+                    Some(take v) => take v,
+                    None => match obj_get(e, "name") {
+                        Some(take v) => take v,
+                        None => match obj_get(e, "Name") {
+                            Some(take v) => take v,
+                            None => Null,
+                        },
+                    },
+                },
+            }
+            let Str(take kstr) = kv else {
+                return Error(runtime_err("Cannot use \(val_type_name(kv)) as object key"))
+            }
+            let vv = match obj_get(e, "value") {
+                Some(take v) => take v,
+                None => match obj_get(e, "Value") {
+                    Some(take v) => take v,
+                    None => Null,
+                },
+            }
+            obj_set(mut out, take kstr, take vv)
+        }
+        return emit(mut st, Obj(take out))
+    }
+    if name == "with_entries" && arity == 1 {
+        let Obj(o) = input else {
+            return Error(runtime_err("\(val_type_name(input)) (\(val_preview(input))) has no keys"))
+        }
+        let mut out = obj_empty()
+        for i in 0u64 .. list.len(o.entries) {
+            let mut e = obj_empty()
+            obj_set(mut e, "key", Str(clone(o.entries[i].key)))
+            obj_set(mut e, "value", val_clone(o.entries[i].val))
+            let mapped = eval_collect(prog, args[0], Obj(take e), env, mut st)?
+            for j in 0u64 .. list.len(mapped) {
+                let Obj(me) = view mapped[j] else {
+                    return Error(runtime_err("with_entries filter must return object entries"))
+                }
+                let kv = match obj_get(me, "key") {
+                    Some(take v) => take v,
+                    None => match obj_get(me, "Key") {
+                        Some(take v) => take v,
+                        None => match obj_get(me, "name") {
+                            Some(take v) => take v,
+                            None => match obj_get(me, "Name") {
+                                Some(take v) => take v,
+                                None => Null,
+                            },
+                        },
+                    },
+                }
+                let Str(take kstr) = kv else {
+                    return Error(runtime_err("Cannot use \(val_type_name(kv)) as object key"))
+                }
+                let vv = match obj_get(me, "value") {
+                    Some(take v) => take v,
+                    None => match obj_get(me, "Value") {
+                        Some(take v) => take v,
+                        None => Null,
+                    },
+                }
+                obj_set(mut out, take kstr, take vv)
+            }
+        }
+        return emit(mut st, Obj(take out))
+    }
+    if name == "add" && arity == 0 {
+        let Arr(xs) = input else {
+            return Error(runtime_err(
+                "Cannot iterate over \(val_type_name(input)) (\(val_preview(input)))",
+            ))
+        }
+        let mut acc = Null
+        for i in 0u64 .. list.len(xs) {
+            acc = match val_add(acc, xs[i]) {
+                Ok(take v) => take v,
+                Error(take msg) => return Error(runtime_err(msg)),
+            }
+        }
+        return emit(mut st, take acc)
+    }
+    if name == "add" && arity == 1 {
+        let mut acc = Null
+        let fl = eval_expr(
+            prog,
+            args[0],
+            input,
+            env,
+            mut st,
+            scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+                acc = match val_add(acc, v) {
+                    Ok(take nv) => take nv,
+                    Error(take msg) => return Error(runtime_err(msg)),
+                }
+                Ok(FlowNext)
+            },
+        )?
+        if fl != FlowNext {
+            return Ok(fl)
+        }
+        return emit(mut st, take acc)
+    }
+    if name == "any" && arity == 0 {
+        let Arr(xs) = input else {
+            return Error(runtime_err(
+                "Cannot iterate over \(val_type_name(input)) (\(val_preview(input)))",
+            ))
+        }
+        for i in 0u64 .. list.len(xs) {
+            if val_truthy(xs[i]) {
+                return emit(mut st, Bool(true))
+            }
+        }
+        return emit(mut st, Bool(false))
+    }
+    if name == "any" && arity == 1 {
+        let Arr(xs) = input else {
+            return Error(runtime_err(
+                "Cannot iterate over \(val_type_name(input)) (\(val_preview(input)))",
+            ))
+        }
+        for i in 0u64 .. list.len(xs) {
+            let mut hit = false
+            let _ = eval_expr(
+                prog,
+                args[0],
+                xs[i],
+                env,
+                mut st,
+                scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+                    if val_truthy(v) {
+                        hit = true
+                        Ok(FlowBreak("__internal_any__"))
+                    } else {
+                        Ok(FlowNext)
+                    }
+                },
+            )?
+            if hit {
+                return emit(mut st, Bool(true))
+            }
+        }
+        return emit(mut st, Bool(false))
+    }
+    if name == "any" && arity == 2 {
+        let mut hit = false
+        let _ = eval_expr(
+            prog,
+            args[0],
+            input,
+            env,
+            mut st,
+            scoped fn(mut st: EvalState, take item: Value) -> Result[Flow, EvalError] {
+                let _ = eval_expr(
+                    prog,
+                    args[1],
+                    item,
+                    env,
+                    mut st,
+                    scoped fn(mut st: EvalState, take cv: Value) -> Result[Flow, EvalError] {
+                        if val_truthy(cv) {
+                            hit = true
+                            Ok(FlowBreak("__internal_any__"))
+                        } else {
+                            Ok(FlowNext)
+                        }
+                    },
+                )?
+                if hit {
+                    Ok(FlowBreak("__internal_any__"))
+                } else {
+                    Ok(FlowNext)
+                }
+            },
+        )?
+        return emit(mut st, Bool(hit))
+    }
+    if name == "all" && arity == 0 {
+        let Arr(xs) = input else {
+            return Error(runtime_err(
+                "Cannot iterate over \(val_type_name(input)) (\(val_preview(input)))",
+            ))
+        }
+        for i in 0u64 .. list.len(xs) {
+            if !val_truthy(xs[i]) {
+                return emit(mut st, Bool(false))
+            }
+        }
+        return emit(mut st, Bool(true))
+    }
+    if name == "all" && arity == 1 {
+        let Arr(xs) = input else {
+            return Error(runtime_err(
+                "Cannot iterate over \(val_type_name(input)) (\(val_preview(input)))",
+            ))
+        }
+        for i in 0u64 .. list.len(xs) {
+            let mut failed = false
+            let _ = eval_expr(
+                prog,
+                args[0],
+                xs[i],
+                env,
+                mut st,
+                scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+                    if !val_truthy(v) {
+                        failed = true
+                        Ok(FlowBreak("__internal_all__"))
+                    } else {
+                        Ok(FlowNext)
+                    }
+                },
+            )?
+            if failed {
+                return emit(mut st, Bool(false))
+            }
+        }
+        return emit(mut st, Bool(true))
+    }
+    if name == "all" && arity == 2 {
+        let mut failed = false
+        let _ = eval_expr(
+            prog,
+            args[0],
+            input,
+            env,
+            mut st,
+            scoped fn(mut st: EvalState, take item: Value) -> Result[Flow, EvalError] {
+                let _ = eval_expr(
+                    prog,
+                    args[1],
+                    item,
+                    env,
+                    mut st,
+                    scoped fn(mut st: EvalState, take cv: Value) -> Result[Flow, EvalError] {
+                        if !val_truthy(cv) {
+                            failed = true
+                            Ok(FlowBreak("__internal_all__"))
+                        } else {
+                            Ok(FlowNext)
+                        }
+                    },
+                )?
+                if failed {
+                    Ok(FlowBreak("__internal_all__"))
+                } else {
+                    Ok(FlowNext)
+                }
+            },
+        )?
+        return emit(mut st, Bool(!failed))
+    }
+    if name == "flatten" && arity == 0 {
+        let Arr(xs) = input else {
+            return Error(runtime_err(
+                "Cannot iterate over \(val_type_name(input)) (\(val_preview(input)))",
+            ))
+        }
+        let mut out: List[Value] = list.new()
+        flatten_into(xs, -1, mut out)
+        return emit(mut st, Arr(take out))
+    }
+    if name == "flatten" && arity == 1 {
+        let Arr(xs) = input else {
+            return Error(runtime_err(
+                "Cannot iterate over \(val_type_name(input)) (\(val_preview(input)))",
+            ))
+        }
+        let depths = eval_collect(prog, args[0], input, env, mut st)?
+        for i in 0u64 .. list.len(depths) {
+            let Num(d) = view depths[i] else {
+                return Error(runtime_err("flatten depth must be a number"))
+            }
+            if float.lt(d, 0.0) {
+                return Error(runtime_err("flatten depth must not be negative"))
+            }
+            let di = clamp_to_i64(d)
+            let mut out: List[Value] = list.new()
+            flatten_into(xs, di, mut out)
+            let fl = emit(mut st, Arr(take out))?
+            if fl != FlowNext {
+                return Ok(fl)
+            }
+        }
+        return Ok(FlowNext)
+    }
+    if name == "reverse" && arity == 0 {
+        let Arr(xs) = input else {
+            return Error(runtime_err("Cannot index \(val_type_name(input)) with number"))
+        }
+        let n = list.len(xs)
+        let mut out: List[Value] = list.with_capacity(n)
+        let mut i = n
+        while i > 0 {
+            i -= 1
+            list.push(mut out, val_clone(xs[i]))
+        }
+        return emit(mut st, Arr(take out))
+    }
+    if name == "sort" && arity == 0 {
+        let Arr(xs) = input else {
+            return Error(runtime_err(
+                "\(val_type_name(input)) (\(val_preview(input))) cannot be sorted, as it is not an array",
+            ))
+        }
+        let mut out = val_clone_list(xs)
+        list.sort(
+            mut out,
+            scoped fn(a: Value, b: Value) -> Order {
+                val_cmp(a, b)
+            },
+        )
+        return emit(mut st, Arr(take out))
+    }
+    if name == "sort_by" && arity == 1 {
+        let Arr(xs) = input else {
+            return Error(runtime_err(
+                "\(val_type_name(input)) (\(val_preview(input))) cannot be sorted, as it is not an array",
+            ))
+        }
+        let keys = compute_sort_keys(prog, args[0], xs, env, mut st)?
+        let idxs = sort_keyed_indices(keys)
+        let mut out: List[Value] = list.with_capacity(list.len(idxs))
+        for i in 0u64 .. list.len(idxs) {
+            list.push(mut out, val_clone(xs[idxs[i]]))
+        }
+        return emit(mut st, Arr(take out))
+    }
+    if name == "group_by" && arity == 1 {
+        let Arr(xs) = input else {
+            return Error(runtime_err(
+                "\(val_type_name(input)) (\(val_preview(input))) cannot be grouped, as it is not an array",
+            ))
+        }
+        let n = list.len(xs)
+        if n == 0 {
+            return emit(mut st, Arr(list.new()))
+        }
+        let keys = compute_sort_keys(prog, args[0], xs, env, mut st)?
+        let idxs = sort_keyed_indices(keys)
+        let mut groups: List[Value] = list.new()
+        let mut cur_group: List[Value] = list.new()
+        list.push(mut cur_group, val_clone(xs[idxs[0]]))
+        for i in 1u64 .. n {
+            if val_eq(keys[idxs[i]], keys[idxs[i - 1]]) {
+                list.push(mut cur_group, val_clone(xs[idxs[i]]))
+            } else {
+                list.push(mut groups, Arr(take cur_group))
+                cur_group = list.new()
+                list.push(mut cur_group, val_clone(xs[idxs[i]]))
+            }
+        }
+        list.push(mut groups, Arr(take cur_group))
+        return emit(mut st, Arr(take groups))
+    }
+    if name == "unique" && arity == 0 {
+        let Arr(xs) = input else {
+            return Error(runtime_err(
+                "\(val_type_name(input)) (\(val_preview(input))) cannot be sorted, as it is not an array",
+            ))
+        }
+        let n = list.len(xs)
+        if n == 0 {
+            return emit(mut st, Arr(list.new()))
+        }
+        let mut sorted = val_clone_list(xs)
+        list.sort(
+            mut sorted,
+            scoped fn(a: Value, b: Value) -> Order {
+                val_cmp(a, b)
+            },
+        )
+        let mut out: List[Value] = list.new()
+        list.push(mut out, val_clone(sorted[0]))
+        for i in 1u64 .. n {
+            if val_cmp(sorted[i], sorted[i - 1]) != Equal {
+                list.push(mut out, val_clone(sorted[i]))
+            }
+        }
+        return emit(mut st, Arr(take out))
+    }
+    if name == "unique_by" && arity == 1 {
+        let Arr(xs) = input else {
+            return Error(runtime_err(
+                "\(val_type_name(input)) (\(val_preview(input))) cannot be sorted, as it is not an array",
+            ))
+        }
+        let n = list.len(xs)
+        if n == 0 {
+            return emit(mut st, Arr(list.new()))
+        }
+        let keys = compute_sort_keys(prog, args[0], xs, env, mut st)?
+        let idxs = sort_keyed_indices(keys)
+        let mut out: List[Value] = list.new()
+        list.push(mut out, val_clone(xs[idxs[0]]))
+        for i in 1u64 .. n {
+            if val_cmp(keys[idxs[i]], keys[idxs[i - 1]]) != Equal {
+                list.push(mut out, val_clone(xs[idxs[i]]))
+            }
+        }
+        return emit(mut st, Arr(take out))
+    }
+    if name == "min" && arity == 0 {
+        let Arr(xs) = input else {
+            return Error(runtime_err("Cannot find min of \(val_type_name(input))"))
+        }
+        if list.len(xs) == 0 {
+            return emit(mut st, Null)
+        }
+        let mut best = 0u64
+        for i in 1u64 .. list.len(xs) {
+            if val_cmp(xs[i], xs[best]) == Less {
+                best = i
+            }
+        }
+        return emit(mut st, val_clone(xs[best]))
+    }
+    if name == "min_by" && arity == 1 {
+        let Arr(xs) = input else {
+            return Error(runtime_err("Cannot find min_by of \(val_type_name(input))"))
+        }
+        if list.len(xs) == 0 {
+            return emit(mut st, Null)
+        }
+        let keys = compute_sort_keys(prog, args[0], xs, env, mut st)?
+        let mut best = 0u64
+        for i in 1u64 .. list.len(xs) {
+            if val_cmp(keys[i], keys[best]) == Less {
+                best = i
+            }
+        }
+        return emit(mut st, val_clone(xs[best]))
+    }
+    if name == "max" && arity == 0 {
+        let Arr(xs) = input else {
+            return Error(runtime_err("Cannot find max of \(val_type_name(input))"))
+        }
+        if list.len(xs) == 0 {
+            return emit(mut st, Null)
+        }
+        let mut best = 0u64
+        for i in 1u64 .. list.len(xs) {
+            if val_cmp(xs[i], xs[best]) == Greater {
+                best = i
+            }
+        }
+        return emit(mut st, val_clone(xs[best]))
+    }
+    if name == "max_by" && arity == 1 {
+        let Arr(xs) = input else {
+            return Error(runtime_err("Cannot find max_by of \(val_type_name(input))"))
+        }
+        if list.len(xs) == 0 {
+            return emit(mut st, Null)
+        }
+        let keys = compute_sort_keys(prog, args[0], xs, env, mut st)?
+        let mut best = 0u64
+        for i in 1u64 .. list.len(xs) {
+            if val_cmp(keys[i], keys[best]) == Greater {
+                best = i
+            }
+        }
+        return emit(mut st, val_clone(xs[best]))
+    }
+    if name == "bsearch" && arity == 1 {
+        let Arr(xs) = input else {
+            return Error(runtime_err(
+                "\(val_type_name(input)) (\(val_preview(input))) cannot be searched from",
+            ))
+        }
+        let targets = eval_collect(prog, args[0], input, env, mut st)?
+        for ti in 0u64 .. list.len(targets) {
+            let mut lo = 0u64
+            let mut hi = list.len(xs)
+            let mut found: Option[u64] = None
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2
+                match val_cmp(xs[mid], targets[ti]) {
+                    Equal => {
+                        found = Some(mid)
+                        break
+                    },
+                    Less => {
+                        lo = mid + 1
+                    },
+                    Greater => {
+                        hi = mid
+                    },
+                }
+            }
+            let out_n: f64 = match found {
+                Some(idx) => float.from_int(idx),
+                None => -1.0 - float.from_int(lo),
+            }
+            let fl = emit(mut st, Num(out_n))?
+            if fl != FlowNext {
+                return Ok(fl)
+            }
+        }
+        return Ok(FlowNext)
+    }
+    if name == "contains" && arity == 1 {
+        let bs = eval_collect(prog, args[0], input, env, mut st)?
+        for i in 0u64 .. list.len(bs) {
+            match val_contains(input, bs[i]) {
+                Ok(ok) => {
+                    let fl = emit(mut st, Bool(ok))?
+                    if fl != FlowNext {
+                        return Ok(fl)
+                    }
+                },
+                Error(take msg) => return Error(runtime_err(msg)),
+            }
+        }
+        return Ok(FlowNext)
+    }
+    if name == "inside" && arity == 1 {
+        let bs = eval_collect(prog, args[0], input, env, mut st)?
+        for i in 0u64 .. list.len(bs) {
+            match val_contains(bs[i], input) {
+                Ok(ok) => {
+                    let fl = emit(mut st, Bool(ok))?
+                    if fl != FlowNext {
+                        return Ok(fl)
+                    }
+                },
+                Error(take msg) => return Error(runtime_err(msg)),
+            }
+        }
+        return Ok(FlowNext)
+    }
+    if (name == "indices" || name == "index" || name == "rindex" || name == "_strindices")
+        && arity == 1 {
+        let needles = eval_collect(prog, args[0], input, env, mut st)?
+        for i in 0u64 .. list.len(needles) {
+            let idxs = match (view input, view needles[i]) {
+                (Str(hay), Str(nd)) => find_substr_indices(hay, nd),
+                (Arr(hay), Arr(nd)) => find_subarray_indices(hay, nd),
+                (Arr(hay), elem) => {
+                    let mut out: List[Value] = list.new()
+                    for j in 0u64 .. list.len(hay) {
+                        if val_eq(hay[j], elem) {
+                            list.push(mut out, Num(float.from_int(j)))
+                        }
+                    }
+                    take out
+                },
+                _ => {
+                    return Error(runtime_err(
+                        "Cannot find index of \(val_type_name(needles[i])) in \(val_type_name(input))",
+                    ))
+                },
+            }
+            let out_v = if name == "indices" || name == "_strindices" {
+                Arr(take idxs)
+            } else if name == "index" {
+                if list.len(idxs) > 0 {
+                    val_clone(idxs[0])
+                } else {
+                    Null
+                }
+            } else {
+                let len = list.len(idxs)
+                if len > 0 {
+                    val_clone(idxs[len - 1])
+                } else {
+                    Null
+                }
+            }
+            let fl = emit(mut st, take out_v)?
+            if fl != FlowNext {
+                return Ok(fl)
+            }
+        }
+        return Ok(FlowNext)
+    }
+    if name == "transpose" && arity == 0 {
+        let Arr(rows) = input else {
+            return Error(runtime_err("Cannot transpose \(val_type_name(input))"))
+        }
+        let mut max_cols = 0u64
+        for r in 0u64 .. list.len(rows) {
+            let Arr(row) = view rows[r] else {
+                return Error(runtime_err("transpose requires an array of arrays"))
+            }
+            if list.len(row) > max_cols {
+                max_cols = list.len(row)
+            }
+        }
+        let mut out: List[Value] = list.with_capacity(max_cols)
+        for c in 0u64 .. max_cols {
+            let mut col: List[Value] = list.with_capacity(list.len(rows))
+            for r in 0u64 .. list.len(rows) {
+                if let Arr(row) = view rows[r] {
+                    if c < list.len(row) {
+                        list.push(mut col, val_clone(row[c]))
+                    } else {
+                        list.push(mut col, Null)
+                    }
+                }
+            }
+            list.push(mut out, Arr(take col))
+        }
+        return emit(mut st, Arr(take out))
+    }
+    if name == "combinations" && arity == 0 {
+        let Arr(xs) = input else {
+            return Error(runtime_err("combinations requires an array of arrays"))
+        }
+        let mut arrays: List[List[Value]] = list.with_capacity(list.len(xs))
+        for i in 0u64 .. list.len(xs) {
+            let Arr(sub) = view xs[i] else {
+                return Error(runtime_err("combinations requires an array of arrays"))
+            }
+            list.push(mut arrays, val_clone_list(sub))
+        }
+        let mut acc: List[Value] = list.new()
+        return emit_combinations_rec(arrays, 0, mut acc, mut st, emit)
+    }
+    if name == "combinations" && arity == 1 {
+        let Arr(xs) = input else {
+            return Error(runtime_err("combinations/1 requires an array"))
+        }
+        let ns = eval_collect(prog, args[0], input, env, mut st)?
+        for ni in 0u64 .. list.len(ns) {
+            let Num(x) = view ns[ni] else {
+                return Error(runtime_err("combinations/1 count must be a number"))
+            }
+            let cnt = clamp_to_i64(x)
+            if cnt < 0 {
+                continue
+            }
+            let ucnt: u64 = int.narrow(cnt)
+            let mut arrays: List[List[Value]] = list.with_capacity(ucnt)
+            for _ in 0u64 .. ucnt {
+                list.push(mut arrays, val_clone_list(xs))
+            }
+            let mut acc: List[Value] = list.new()
+            let fl = emit_combinations_rec(arrays, 0, mut acc, mut st, emit)?
+            if fl != FlowNext {
+                return Ok(fl)
+            }
+        }
+        return Ok(FlowNext)
+    }
+    if name == "range" && arity == 1 {
+        let ends = eval_collect(prog, args[0], input, env, mut st)?
+        for ei in 0u64 .. list.len(ends) {
+            let Num(upto) = view ends[ei] else {
+                return Error(runtime_err("Range bounds must be numeric"))
+            }
+            let mut cur: f64 = 0.0
+            while float.lt(cur, upto) {
+                let fl = emit(mut st, Num(cur))?
+                if fl != FlowNext {
+                    return Ok(fl)
+                }
+                cur = cur + 1.0
+            }
+        }
+        return Ok(FlowNext)
+    }
+    if name == "range" && arity == 2 {
+        let starts = eval_collect(prog, args[0], input, env, mut st)?
+        let ends = eval_collect(prog, args[1], input, env, mut st)?
+        for si in 0u64 .. list.len(starts) {
+            for ei in 0u64 .. list.len(ends) {
+                let (Num(from), Num(upto)) = (view starts[si], view ends[ei]) else {
+                    return Error(runtime_err("Range bounds must be numeric"))
+                }
+                let mut cur = from
+                while float.lt(cur, upto) {
+                    let fl = emit(mut st, Num(cur))?
+                    if fl != FlowNext {
+                        return Ok(fl)
+                    }
+                    cur = cur + 1.0
+                }
+            }
+        }
+        return Ok(FlowNext)
+    }
+    if name == "range" && arity == 3 {
+        let starts = eval_collect(prog, args[0], input, env, mut st)?
+        let ends = eval_collect(prog, args[1], input, env, mut st)?
+        let steps = eval_collect(prog, args[2], input, env, mut st)?
+        for si in 0u64 .. list.len(starts) {
+            for ei in 0u64 .. list.len(ends) {
+                for bi in 0u64 .. list.len(steps) {
+                    let (
+                        Num(from),
+                        Num(upto),
+                        Num(step),
+                    ) = (view starts[si], view ends[ei], view steps[bi]) else {
+                        return Error(runtime_err("Range bounds must be numeric"))
+                    }
+                    if float.eq(step, 0.0) {
+                        continue
+                    }
+                    let mut cur = from
+                    if float.gt(step, 0.0) {
+                        while float.lt(cur, upto) {
+                            let fl = emit(mut st, Num(cur))?
+                            if fl != FlowNext {
+                                return Ok(fl)
+                            }
+                            cur = cur + step
+                        }
+                    } else {
+                        while float.gt(cur, upto) {
+                            let fl = emit(mut st, Num(cur))?
+                            if fl != FlowNext {
+                                return Ok(fl)
+                            }
+                            cur = cur + step
+                        }
+                    }
+                }
+            }
+        }
+        return Ok(FlowNext)
+    }
+    if name == "first" && arity == 0 {
+        let v = val_index_dynamic(input, Num(0.0))?
+        return emit(mut st, take v)
+    }
+    if name == "first" && arity == 1 {
+        let mut emitted = false
+        let fl = eval_expr(
+            prog,
+            args[0],
+            input,
+            env,
+            mut st,
+            scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+                emitted = true
+                let efl = emit(mut st, take v)?
+                if efl != FlowNext {
+                    return Ok(efl)
+                }
+                Ok(FlowBreak("__internal_first__"))
+            },
+        )?
+        if let FlowBreak(b) = fl {
+            if b == "__internal_first__" {
+                return Ok(FlowNext)
+            }
+            return Ok(FlowBreak(clone(b)))
+        }
+        let _ = emitted
+        return Ok(fl)
+    }
+    if name == "last" && arity == 0 {
+        let v = val_index_dynamic(input, Num(-1.0))?
+        return emit(mut st, take v)
+    }
+    if name == "last" && arity == 1 {
+        let mut last_v: Option[Value] = None
+        let fl = eval_expr(
+            prog,
+            args[0],
+            input,
+            env,
+            mut st,
+            scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+                last_v = Some(take v)
+                Ok(FlowNext)
+            },
+        )?
+        if fl != FlowNext {
+            return Ok(fl)
+        }
+        return match take last_v {
+            Some(take v) => emit(mut st, take v),
+            None => Ok(FlowNext),
+        }
+    }
+    if name == "nth" && arity == 1 {
+        let ns = eval_collect(prog, args[0], input, env, mut st)?
+        for i in 0u64 .. list.len(ns) {
+            let v = val_index_dynamic(input, ns[i])?
+            let fl = emit(mut st, take v)?
+            if fl != FlowNext {
+                return Ok(fl)
+            }
+        }
+        return Ok(FlowNext)
+    }
+    if name == "nth" && arity == 2 {
+        let ns = eval_collect(prog, args[0], input, env, mut st)?
+        for i in 0u64 .. list.len(ns) {
+            let Num(x) = view ns[i] else {
+                return Error(runtime_err("nth index must be a number"))
+            }
+            let target = clamp_to_i64(x)
+            if target < 0 {
+                return Error(runtime_err("nth doesn't support negative indices"))
+            }
+            let utarget: u64 = int.narrow(target)
+            let mut count = 0u64
+            let fl = eval_expr(
+                prog,
+                args[1],
+                input,
+                env,
+                mut st,
+                scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+                    if count == utarget {
+                        let efl = emit(mut st, take v)?
+                        if efl != FlowNext {
+                            return Ok(efl)
+                        }
+                        return Ok(FlowBreak("__internal_nth__"))
+                    }
+                    count += 1
+                    Ok(FlowNext)
+                },
+            )?
+            match fl {
+                FlowBreak(b) => {
+                    if b != "__internal_nth__" {
+                        return Ok(FlowBreak(clone(b)))
+                    }
+                },
+                FlowHalt(c) => return Ok(FlowHalt(c)),
+                FlowNext => {},
+            }
+        }
+        return Ok(FlowNext)
+    }
+    if name == "limit" && arity == 2 {
+        let ns = eval_collect(prog, args[0], input, env, mut st)?
+        for i in 0u64 .. list.len(ns) {
+            let Num(x) = view ns[i] else {
+                return Error(runtime_err("limit count must be a number"))
+            }
+            let lim = clamp_to_i64(x)
+            if lim < 0 {
+                return Error(runtime_err("limit doesn't support negative count"))
+            }
+            if lim == 0 {
+                continue
+            }
+            let ulim: u64 = int.narrow(lim)
+            let mut count = 0u64
+            let fl = eval_expr(
+                prog,
+                args[1],
+                input,
+                env,
+                mut st,
+                scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+                    let efl = emit(mut st, take v)?
+                    if efl != FlowNext {
+                        return Ok(efl)
+                    }
+                    count += 1
+                    if count >= ulim {
+                        Ok(FlowBreak("__internal_limit__"))
+                    } else {
+                        Ok(FlowNext)
+                    }
+                },
+            )?
+            match fl {
+                FlowBreak(b) => {
+                    if b != "__internal_limit__" {
+                        return Ok(FlowBreak(clone(b)))
+                    }
+                },
+                FlowHalt(c) => return Ok(FlowHalt(c)),
+                FlowNext => {},
+            }
+        }
+        return Ok(FlowNext)
+    }
+    if name == "skip" && arity == 2 {
+        let ns = eval_collect(prog, args[0], input, env, mut st)?
+        for i in 0u64 .. list.len(ns) {
+            let Num(x) = view ns[i] else {
+                return Error(runtime_err("skip count must be a number"))
+            }
+            let sk = clamp_to_i64(x)
+            if sk < 0 {
+                return Error(runtime_err("skip doesn't support negative count"))
+            }
+            let usk: u64 = int.narrow(sk)
+            let mut count = 0u64
+            let fl = eval_expr(
+                prog,
+                args[1],
+                input,
+                env,
+                mut st,
+                scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+                    if count < usk {
+                        count += 1
+                        Ok(FlowNext)
+                    } else {
+                        emit(mut st, take v)
+                    }
+                },
+            )?
+            if fl != FlowNext {
+                return Ok(fl)
+            }
+        }
+        return Ok(FlowNext)
+    }
+    if name == "isempty" && arity == 1 {
+        let mut saw = false
+        let fl = eval_expr(
+            prog,
+            args[0],
+            input,
+            env,
+            mut st,
+            scoped fn(mut st: EvalState, take _v: Value) -> Result[Flow, EvalError] {
+                saw = true
+                Ok(FlowBreak("__internal_isempty__"))
+            },
+        )?
+        if let FlowHalt(c) = fl {
+            return Ok(FlowHalt(c))
+        }
+        return emit(mut st, Bool(!saw))
+    }
+    if name == "while" && arity == 2 {
+        let mut cur = val_clone(input)
+        loop {
+            let cv = eval_single(prog, args[0], cur, env, mut st)?
+            if !val_truthy(cv) {
+                break
+            }
+            let fl = emit(mut st, val_clone(cur))?
+            if fl != FlowNext {
+                return Ok(fl)
+            }
+            let nexts = eval_collect(prog, args[1], cur, env, mut st)?
+            if list.len(nexts) == 0 {
+                break
+            }
+            cur = val_clone(nexts[0])
+        }
+        return Ok(FlowNext)
+    }
+    if name == "until" && arity == 2 {
+        let mut cur = val_clone(input)
+        loop {
+            let cv = eval_single(prog, args[0], cur, env, mut st)?
+            if val_truthy(cv) {
+                return emit(mut st, take cur)
+            }
+            let nexts = eval_collect(prog, args[1], cur, env, mut st)?
+            if list.len(nexts) == 0 {
+                return Ok(FlowNext)
+            }
+            cur = val_clone(nexts[0])
+        }
+    }
+    if name == "repeat" && arity == 1 {
+        let mut cur = val_clone(input)
+        loop {
+            let nexts = match eval_collect(prog, args[0], cur, env, mut st) {
+                Ok(take vs) => take vs,
+                Error(RuntimeErr(_)) => return Ok(FlowNext),
+                Error(take e) => return Error(take e),
+            }
+            if list.len(nexts) == 0 {
+                return Ok(FlowNext)
+            }
+            for i in 0u64 .. list.len(nexts) {
+                let fl = emit(mut st, val_clone(nexts[i]))?
+                if fl != FlowNext {
+                    return Ok(fl)
+                }
+            }
+            cur = val_clone(nexts[0])
+        }
+    }
+    if (name == "recurse" || name == "recurse_down") && arity == 0 {
+        return eval_recurse_val(input, mut st, emit)
+    }
+    if name == "recurse" && arity == 1 {
+        return eval_recurse_custom(prog, args[0], None, input, env, mut st, emit)
+    }
+    if name == "recurse" && arity == 2 {
+        return eval_recurse_custom(prog, args[0], Some(args[1]), input, env, mut st, emit)
+    }
+    if name == "walk" && arity == 1 {
+        return eval_walk(prog, args[0], input, env, mut st, emit)
+    }
+    if name == "path" && arity == 1 {
+        let paths = eval_paths_collect(prog, args[0], input, env, mut st)?
+        for i in 0u64 .. list.len(paths) {
+            let fl = emit(mut st, Arr(val_clone_list(paths[i])))?
+            if fl != FlowNext {
+                return Ok(fl)
+            }
+        }
+        return Ok(FlowNext)
+    }
+    if name == "paths" && arity == 0 {
+        return emit_all_paths(input, list.new(), false, prog, None, env, mut st, emit)
+    }
+    if name == "paths" && arity == 1 {
+        return emit_all_paths(input, list.new(), false, prog, Some(args[0]), env, mut st, emit)
+    }
+    if name == "leaf_paths" && arity == 0 {
+        return emit_all_paths(input, list.new(), true, prog, None, env, mut st, emit)
+    }
+    if name == "getpath" && arity == 1 {
+        let pvals = eval_collect(prog, args[0], input, env, mut st)?
+        for i in 0u64 .. list.len(pvals) {
+            let Arr(segs) = view pvals[i] else {
+                return Error(runtime_err("Path must be specified as an array"))
+            }
+            let v = getpath_val(input, segs)?
+            let fl = emit(mut st, take v)?
+            if fl != FlowNext {
+                return Ok(fl)
+            }
+        }
+        return Ok(FlowNext)
+    }
+    if name == "setpath" && arity == 2 {
+        let pvals = eval_collect(prog, args[0], input, env, mut st)?
+        let vvals = eval_collect(prog, args[1], input, env, mut st)?
+        for pi in 0u64 .. list.len(pvals) {
+            let Arr(segs) = view pvals[pi] else {
+                return Error(runtime_err("Path must be specified as an array"))
+            }
+            for vi in 0u64 .. list.len(vvals) {
+                let res = setpath_val(input, segs, val_clone(vvals[vi]))?
+                let fl = emit(mut st, take res)?
+                if fl != FlowNext {
+                    return Ok(fl)
+                }
+            }
+        }
+        return Ok(FlowNext)
+    }
+    if name == "delpaths" && arity == 1 {
+        let psvals = eval_collect(prog, args[0], input, env, mut st)?
+        for i in 0u64 .. list.len(psvals) {
+            let Arr(plist) = view psvals[i] else {
+                return Error(runtime_err("Paths must be specified as an array"))
+            }
+            let res = delpaths_val(input, plist)?
+            let fl = emit(mut st, take res)?
+            if fl != FlowNext {
+                return Ok(fl)
+            }
+        }
+        return Ok(FlowNext)
+    }
+    if name == "del" && arity == 1 {
+        let paths = eval_paths_collect(prog, args[0], input, env, mut st)?
+        let mut pvals: List[Value] = list.with_capacity(list.len(paths))
+        for i in 0u64 .. list.len(paths) {
+            list.push(mut pvals, Arr(val_clone_list(paths[i])))
+        }
+        let res = delpaths_val(input, pvals)?
+        return emit(mut st, take res)
+    }
+    if name == "pick" && arity == 1 {
+        let paths = eval_paths_collect(prog, args[0], input, env, mut st)?
+        let mut out = Null
+        for i in 0u64 .. list.len(paths) {
+            let v = getpath_val(input, paths[i])?
+            out = setpath_val(out, paths[i], take v)?
+        }
+        return emit(mut st, take out)
+    }
+    if name == "INDEX" && arity == 2 {
+        let mut out = obj_empty()
+        let items = eval_collect(prog, args[0], input, env, mut st)?
+        for i in 0u64 .. list.len(items) {
+            let kv = eval_single(prog, args[1], items[i], env, mut st)?
+            let ks = val_tostring(kv)
+            obj_set(mut out, take ks, val_clone(items[i]))
+        }
+        return emit(mut st, Obj(take out))
+    }
+    if name == "INDEX" && arity == 1 {
+        let mut out = obj_empty()
+        match input {
+            Arr(xs) => {
+                for i in 0u64 .. list.len(xs) {
+                    let kv = eval_single(prog, args[0], xs[i], env, mut st)?
+                    obj_set(mut out, val_tostring(kv), val_clone(xs[i]))
+                }
+            },
+            Obj(o) => {
+                for i in 0u64 .. list.len(o.entries) {
+                    let kv = eval_single(prog, args[0], o.entries[i].val, env, mut st)?
+                    obj_set(mut out, val_tostring(kv), val_clone(o.entries[i].val))
+                }
+            },
+            _ => {
+                return Error(runtime_err(
+                    "Cannot iterate over \(val_type_name(input)) (\(val_preview(input)))",
+                ))
+            },
+        }
+        return emit(mut st, Obj(take out))
+    }
+    if name == "JOIN" && arity == 2 {
+        let idx_v = eval_single(prog, args[0], input, env, mut st)?
+        let Obj(idx_obj) = idx_v else {
+            return Error(runtime_err("JOIN index must be an object"))
+        }
+        let Arr(xs) = input else {
+            return Error(runtime_err("JOIN/2 input must be an array"))
+        }
+        let mut out: List[Value] = list.with_capacity(list.len(xs))
+        for i in 0u64 .. list.len(xs) {
+            let kv = eval_single(prog, args[1], xs[i], env, mut st)?
+            let ks = val_tostring(kv)
+            let matched = match obj_get(idx_obj, ks) {
+                Some(take v) => take v,
+                None => Null,
+            }
+            let mut pair: List[Value] = list.with_capacity(2)
+            list.push(mut pair, val_clone(xs[i]))
+            list.push(mut pair, take matched)
+            list.push(mut out, Arr(take pair))
+        }
+        return emit(mut st, Arr(take out))
+    }
+    if name == "JOIN" && (arity == 3 || arity == 4) {
+        let idx_v = eval_single(prog, args[0], input, env, mut st)?
+        let Obj(idx_obj) = idx_v else {
+            return Error(runtime_err("JOIN index must be an object"))
+        }
+        let items = eval_collect(prog, args[1], input, env, mut st)?
+        for i in 0u64 .. list.len(items) {
+            let kv = eval_single(prog, args[2], items[i], env, mut st)?
+            let ks = val_tostring(kv)
+            let matched = match obj_get(idx_obj, ks) {
+                Some(take v) => take v,
+                None => Null,
+            }
+            let mut pair: List[Value] = list.with_capacity(2)
+            list.push(mut pair, val_clone(items[i]))
+            list.push(mut pair, take matched)
+            let fl = if arity == 4 {
+                eval_expr(prog, args[3], Arr(take pair), env, mut st, emit)?
+            } else {
+                emit(mut st, Arr(take pair))?
+            }
+            if fl != FlowNext {
+                return Ok(fl)
+            }
+        }
+        return Ok(FlowNext)
+    }
+    if name == "IN" && arity == 1 {
+        let mut found = false
+        let _ = eval_expr(
+            prog,
+            args[0],
+            input,
+            env,
+            mut st,
+            scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+                if val_eq(input, v) {
+                    found = true
+                    Ok(FlowBreak("__internal_in__"))
+                } else {
+                    Ok(FlowNext)
+                }
+            },
+        )?
+        return emit(mut st, Bool(found))
+    }
+    if name == "IN" && arity == 2 {
+        let hay = eval_collect(prog, args[1], input, env, mut st)?
+        let mut found = false
+        let _ = eval_expr(
+            prog,
+            args[0],
+            input,
+            env,
+            mut st,
+            scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+                for i in 0u64 .. list.len(hay) {
+                    if val_eq(v, hay[i]) {
+                        found = true
+                        return Ok(FlowBreak("__internal_in2__"))
+                    }
+                }
+                Ok(FlowNext)
+            },
+        )?
+        return emit(mut st, Bool(found))
+    }
+    eval_builtin_ext(prog, name, args, input, env, mut st, emit)
+}

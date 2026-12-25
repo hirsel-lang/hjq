@@ -1,0 +1,1376 @@
+type Parser {
+    toks: List[Token],
+    at: u64,
+    exprs: List[Expr],
+    patterns: List[Pattern],
+}
+
+fn p_cur(p: Parser) -> Token {
+    if p.at < list.len(p.toks) {
+        tok_clone(p.toks[p.at])
+    } else {
+        Token(kind: TkEof, line: 1, col: 1)
+    }
+}
+
+fn p_peek_at(p: Parser, offset: u64) -> Token {
+    let idx = p.at + offset
+    if idx < list.len(p.toks) {
+        tok_clone(p.toks[idx])
+    } else {
+        Token(kind: TkEof, line: 1, col: 1)
+    }
+}
+
+fn tok_clone(t: Token) -> Token {
+    let k = match t.kind {
+        TkEof => TkEof,
+        TkDot => TkDot,
+        TkDotDot => TkDotDot,
+        TkPipe => TkPipe,
+        TkComma => TkComma,
+        TkSemi => TkSemi,
+        TkColon => TkColon,
+        TkQuest => TkQuest,
+        TkAlt => TkAlt,
+        TkAltDestruct => TkAltDestruct,
+        TkLParen => TkLParen,
+        TkRParen => TkRParen,
+        TkLBrack => TkLBrack,
+        TkRBrack => TkRBrack,
+        TkLBrace => TkLBrace,
+        TkRBrace => TkRBrace,
+        TkPlus => TkPlus,
+        TkMinus => TkMinus,
+        TkStar => TkStar,
+        TkSlash => TkSlash,
+        TkPercent => TkPercent,
+        TkEq => TkEq,
+        TkNe => TkNe,
+        TkLt => TkLt,
+        TkLe => TkLe,
+        TkGt => TkGt,
+        TkGe => TkGe,
+        TkAssign => TkAssign,
+        TkUpdate => TkUpdate,
+        TkPlusAssign => TkPlusAssign,
+        TkMinusAssign => TkMinusAssign,
+        TkStarAssign => TkStarAssign,
+        TkSlashAssign => TkSlashAssign,
+        TkPercentAssign => TkPercentAssign,
+        TkAltAssign => TkAltAssign,
+        TkNum(n) => TkNum(n),
+        TkStr(s) => TkStr(clone(s)),
+        TkStrStart(s) => TkStrStart(clone(s)),
+        TkStrMid(s) => TkStrMid(clone(s)),
+        TkStrEnd(s) => TkStrEnd(clone(s)),
+        TkFormat(s) => TkFormat(clone(s)),
+        TkVar(s) => TkVar(clone(s)),
+        TkField(s) => TkField(clone(s)),
+        TkIdent(s) => TkIdent(clone(s)),
+    }
+    Token(kind: take k, line: t.line, col: t.col)
+}
+
+fn p_bump(mut p: Parser) -> Token {
+    let t = p_cur(p)
+    if p.at < list.len(p.toks) {
+        p.at += 1
+    }
+    take t
+}
+
+fn p_add(mut p: Parser, take e: Expr) -> u64 {
+    let id = list.len(p.exprs)
+    list.push(mut p.exprs, take e)
+    id
+}
+
+fn p_add_pat(mut p: Parser, take pat: Pattern) -> u64 {
+    let id = list.len(p.patterns)
+    list.push(mut p.patterns, take pat)
+    id
+}
+
+fn p_is_kw(p: Parser, kw: String) -> bool {
+    if p.at >= list.len(p.toks) {
+        return false
+    }
+    match view p.toks[p.at].kind {
+        TkIdent(s) => s == kw,
+        _ => false,
+    }
+}
+
+fn p_eat_kw(mut p: Parser, kw: String) -> bool {
+    if p_is_kw(p, kw) {
+        p.at += 1
+        true
+    } else {
+        false
+    }
+}
+
+fn p_expect_kw(mut p: Parser, kw: String) -> Result[(), CompileError] {
+    if p_is_kw(p, kw) {
+        p.at += 1
+        Ok(())
+    } else {
+        let t = p_cur(p)
+        Error(compile_err("Expected keyword '\(kw)'", t.line, t.col))
+    }
+}
+
+fn parse_format_kind(name: String, line: u64, col: u64) -> Result[FmtKind, CompileError] {
+    if name == "text" {
+        Ok(FmtText)
+    } else if name == "json" {
+        Ok(FmtJson)
+    } else if name == "html" {
+        Ok(FmtHtml)
+    } else if name == "uri" {
+        Ok(FmtUri)
+    } else if name == "urid" {
+        Ok(FmtUrid)
+    } else if name == "csv" {
+        Ok(FmtCsv)
+    } else if name == "tsv" {
+        Ok(FmtTsv)
+    } else if name == "sh" {
+        Ok(FmtSh)
+    } else if name == "base64" {
+        Ok(FmtBase64)
+    } else if name == "base64d" {
+        Ok(FmtBase64d)
+    } else {
+        Error(compile_err("@\(name) is not defined", line, col))
+    }
+}
+
+fn is_keyword_ident(name: String) -> bool {
+    name == "def"
+        || name == "if"
+        || name == "then"
+        || name == "elif"
+        || name == "else"
+        || name == "end"
+        || name == "and"
+        || name == "or"
+        || name == "as"
+        || name == "try"
+        || name == "catch"
+        || name == "reduce"
+        || name == "foreach"
+        || name == "label"
+        || name == "break"
+        || name == "import"
+        || name == "include"
+        || name == "module"
+}
+
+fn parse_interp(mut p: Parser, fmt: Option[FmtKind]) -> Result[u64, CompileError] {
+    let first = p_bump(mut p)
+    let TkStrStart(s0) = first.kind else {
+        return Error(compile_err("Expected interpolated string", first.line, first.col))
+    }
+    let mut parts: List[StrPart] = list.new()
+    if string.byte_len(s0) > 0 {
+        list.push(mut parts, PartLit(clone(s0)))
+    }
+    loop {
+        let e = parse_pipe_level(mut p, true)?
+        list.push(mut parts, PartExpr(e))
+        let tok = p_bump(mut p)
+        match tok.kind {
+            TkStrMid(sm) => {
+                if string.byte_len(sm) > 0 {
+                    list.push(mut parts, PartLit(clone(sm)))
+                }
+            },
+            TkStrEnd(se) => {
+                if string.byte_len(se) > 0 {
+                    list.push(mut parts, PartLit(clone(se)))
+                }
+                break
+            },
+            _ => {
+                return Error(compile_err(
+                    "Expected closing ')' in string interpolation",
+                    tok.line,
+                    tok.col,
+                ))
+            },
+        }
+    }
+    Ok(p_add(mut p, EInterp(fmt, take parts)))
+}
+
+fn parse_pattern(mut p: Parser) -> Result[u64, CompileError] {
+    let first = parse_pattern_single(mut p)?
+    let cur = p_cur(p)
+    if let TkAltDestruct = cur.kind {
+        let mut alts: List[u64] = list.new()
+        list.push(mut alts, first)
+        loop {
+            let t = p_cur(p)
+            if let TkAltDestruct = t.kind {
+                let _ = p_bump(mut p)
+                let next = parse_pattern_single(mut p)?
+                list.push(mut alts, next)
+            } else {
+                break
+            }
+        }
+        Ok(p_add_pat(mut p, PatAlt(take alts)))
+    } else {
+        Ok(first)
+    }
+}
+
+fn parse_pattern_single(mut p: Parser) -> Result[u64, CompileError] {
+    let tok = p_cur(p)
+    match tok.kind {
+        TkVar(name) => {
+            let _ = p_bump(mut p)
+            Ok(p_add_pat(mut p, PatVar(clone(name))))
+        },
+        TkLBrack => {
+            let _ = p_bump(mut p)
+            let mut items: List[u64] = list.new()
+            if let TkRBrack = p_cur(p).kind {
+                let _ = p_bump(mut p)
+                return Ok(p_add_pat(mut p, PatArr(take items)))
+            }
+            loop {
+                let item = parse_pattern_single(mut p)?
+                list.push(mut items, item)
+                let next = p_cur(p)
+                match next.kind {
+                    TkComma => {
+                        let _ = p_bump(mut p)
+                    },
+                    TkRBrack => {
+                        let _ = p_bump(mut p)
+                        break
+                    },
+                    _ => {
+                        return Error(compile_err(
+                            "Expected ',' or ']' in array destructuring pattern",
+                            next.line,
+                            next.col,
+                        ))
+                    },
+                }
+            }
+            Ok(p_add_pat(mut p, PatArr(take items)))
+        },
+        TkLBrace => {
+            let _ = p_bump(mut p)
+            let mut entries: List[PatObjEntry] = list.new()
+            if let TkRBrace = p_cur(p).kind {
+                let _ = p_bump(mut p)
+                return Ok(p_add_pat(mut p, PatObj(take entries)))
+            }
+            loop {
+                let ktok = p_cur(p)
+                match ktok.kind {
+                    TkVar(vname) => {
+                        let _ = p_bump(mut p)
+                        if let TkColon = p_cur(p).kind {
+                            let _ = p_bump(mut p)
+                            let sub = parse_pattern_single(mut p)?
+                            // {$a: pat} binds $a to the value AND matches pat against the value
+                            let vp = p_add_pat(mut p, PatVar(clone(vname)))
+                            list.push(mut entries, PatObjEntry(key: KeyLit(clone(vname)), pat: vp))
+                            list.push(mut entries, PatObjEntry(key: KeyLit(clone(vname)), pat: sub))
+                        } else {
+                            let vp = p_add_pat(mut p, PatVar(clone(vname)))
+                            list.push(mut entries, PatObjEntry(key: KeyLit(clone(vname)), pat: vp))
+                        }
+                    },
+                    TkIdent(kname) => {
+                        let _ = p_bump(mut p)
+                        let c = p_cur(p)
+                        let TkColon = c.kind else {
+                            return Error(compile_err(
+                                "Expected ':' in object destructuring pattern",
+                                c.line,
+                                c.col,
+                            ))
+                        }
+                        let _ = p_bump(mut p)
+                        let sub = parse_pattern_single(mut p)?
+                        list.push(mut entries, PatObjEntry(key: KeyLit(clone(kname)), pat: sub))
+                    },
+                    TkStr(kname) => {
+                        let _ = p_bump(mut p)
+                        let c = p_cur(p)
+                        let TkColon = c.kind else {
+                            return Error(compile_err(
+                                "Expected ':' in object destructuring pattern",
+                                c.line,
+                                c.col,
+                            ))
+                        }
+                        let _ = p_bump(mut p)
+                        let sub = parse_pattern_single(mut p)?
+                        list.push(mut entries, PatObjEntry(key: KeyLit(clone(kname)), pat: sub))
+                    },
+                    TkLParen => {
+                        let _ = p_bump(mut p)
+                        let ke = parse_pipe_level(mut p, true)?
+                        let rp = p_cur(p)
+                        let TkRParen = rp.kind else {
+                            return Error(compile_err("Expected ')'", rp.line, rp.col))
+                        }
+                        let _ = p_bump(mut p)
+                        let c = p_cur(p)
+                        let TkColon = c.kind else {
+                            return Error(compile_err("Expected ':'", c.line, c.col))
+                        }
+                        let _ = p_bump(mut p)
+                        let sub = parse_pattern_single(mut p)?
+                        list.push(mut entries, PatObjEntry(key: KeyExpr(ke), pat: sub))
+                    },
+                    _ => {
+                        return Error(compile_err(
+                            "Invalid key in object destructuring pattern",
+                            ktok.line,
+                            ktok.col,
+                        ))
+                    },
+                }
+                let next = p_cur(p)
+                match next.kind {
+                    TkComma => {
+                        let _ = p_bump(mut p)
+                    },
+                    TkRBrace => {
+                        let _ = p_bump(mut p)
+                        break
+                    },
+                    _ => {
+                        return Error(compile_err(
+                            "Expected ',' or '}' in object destructuring pattern",
+                            next.line,
+                            next.col,
+                        ))
+                    },
+                }
+            }
+            Ok(p_add_pat(mut p, PatObj(take entries)))
+        },
+        _ => Error(compile_err("Expected variable or destructuring pattern", tok.line, tok.col)),
+    }
+}
+
+fn parse_func_def(mut p: Parser) -> Result[FuncDef, CompileError] {
+    p_expect_kw(mut p, "def")?
+    let ntok = p_bump(mut p)
+    let TkIdent(fname) = ntok.kind else {
+        return Error(compile_err("Expected function name after 'def'", ntok.line, ntok.col))
+    }
+    let mut params: List[FuncParam] = list.new()
+    if let TkLParen = p_cur(p).kind {
+        let _ = p_bump(mut p)
+        if let TkRParen = p_cur(p).kind {
+            let _ = p_bump(mut p)
+        } else {
+            loop {
+                let ptok = p_bump(mut p)
+                match ptok.kind {
+                    TkVar(vname) => {
+                        list.push(mut params, FuncParam(name: clone(vname), is_value: true))
+                    },
+                    TkIdent(pname) => {
+                        list.push(mut params, FuncParam(name: clone(pname), is_value: false))
+                    },
+                    _ => {
+                        return Error(compile_err(
+                            "Expected parameter name in function definition",
+                            ptok.line,
+                            ptok.col,
+                        ))
+                    },
+                }
+                let sep = p_cur(p)
+                match sep.kind {
+                    TkSemi => {
+                        let _ = p_bump(mut p)
+                    },
+                    TkRParen => {
+                        let _ = p_bump(mut p)
+                        break
+                    },
+                    _ => {
+                        return Error(compile_err(
+                            "Expected ';' or ')' in parameter list",
+                            sep.line,
+                            sep.col,
+                        ))
+                    },
+                }
+            }
+        }
+    }
+    let ctok = p_bump(mut p)
+    let TkColon = ctok.kind else {
+        return Error(compile_err("Expected ':' in function definition", ctok.line, ctok.col))
+    }
+    let body = parse_pipe_level(mut p, true)?
+    let stok = p_bump(mut p)
+    let TkSemi = stok.kind else {
+        return Error(compile_err("Expected ';' after function definition", stok.line, stok.col))
+    }
+    Ok(FuncDef(name: clone(fname), params: take params, body: body))
+}
+
+fn parse_pipe_level(mut p: Parser, allow_comma: bool) -> Result[u64, CompileError] {
+    let mut defs: List[FuncDef] = list.new()
+    while p_is_kw(p, "def") {
+        let d = parse_func_def(mut p)?
+        list.push(mut defs, take d)
+    }
+    let expr = parse_pipe_body(mut p, allow_comma)?
+    if list.len(defs) > 0 {
+        Ok(p_add(mut p, EDefs(take defs, expr)))
+    } else {
+        Ok(expr)
+    }
+}
+
+fn parse_pipe_body(mut p: Parser, allow_comma: bool) -> Result[u64, CompileError] {
+    if p_eat_kw(mut p, "label") {
+        let vtok = p_bump(mut p)
+        let TkVar(lname) = vtok.kind else {
+            return Error(compile_err("Expected $label name after 'label'", vtok.line, vtok.col))
+        }
+        let ptok = p_bump(mut p)
+        let TkPipe = ptok.kind else {
+            return Error(compile_err("Expected '|' after label", ptok.line, ptok.col))
+        }
+        let body = parse_pipe_level(mut p, allow_comma)?
+        return Ok(p_add(mut p, ELabel(clone(lname), body)))
+    }
+    let lhs = if allow_comma {
+        parse_comma(mut p)?
+    } else {
+        parse_alt(mut p)?
+    }
+    if p_eat_kw(mut p, "as") {
+        let pat = parse_pattern(mut p)?
+        let ptok = p_bump(mut p)
+        let TkPipe = ptok.kind else {
+            return Error(compile_err("Expected '|' after 'as' pattern", ptok.line, ptok.col))
+        }
+        let rhs = parse_pipe_level(mut p, allow_comma)?
+        return Ok(p_add(mut p, EBind(lhs, pat, rhs)))
+    }
+    if let TkPipe = p_cur(p).kind {
+        let _ = p_bump(mut p)
+        let rhs = parse_pipe_level(mut p, allow_comma)?
+        return Ok(p_add(mut p, EPipe(lhs, rhs)))
+    }
+    Ok(lhs)
+}
+
+fn parse_comma(mut p: Parser) -> Result[u64, CompileError] {
+    let mut lhs = parse_alt(mut p)?
+    while let TkComma = p_cur(p).kind {
+        let _ = p_bump(mut p)
+        let rhs = parse_alt(mut p)?
+        lhs = p_add(mut p, EComma(lhs, rhs))
+    }
+    Ok(lhs)
+}
+
+fn parse_alt(mut p: Parser) -> Result[u64, CompileError] {
+    let lhs = parse_assign(mut p)?
+    let cur = p_cur(p)
+    match cur.kind {
+        TkAlt => {
+            let _ = p_bump(mut p)
+            let rhs = parse_alt(mut p)?
+            Ok(p_add(mut p, EBin(OpAlt, lhs, rhs)))
+        },
+        TkAltDestruct => {
+            let _ = p_bump(mut p)
+            let opt_lhs = p_add(mut p, EOpt(lhs))
+            let rhs = parse_alt(mut p)?
+            Ok(p_add(mut p, EBin(OpAlt, opt_lhs, rhs)))
+        },
+        _ => Ok(lhs),
+    }
+}
+
+fn parse_assign(mut p: Parser) -> Result[u64, CompileError] {
+    let lhs = parse_or(mut p)?
+    let op: Option[AssignOp] = match p_cur(p).kind {
+        TkAssign => Some(AssignSet),
+        TkUpdate => Some(AssignUpdate),
+        TkPlusAssign => Some(AssignAdd),
+        TkMinusAssign => Some(AssignSub),
+        TkStarAssign => Some(AssignMul),
+        TkSlashAssign => Some(AssignDiv),
+        TkPercentAssign => Some(AssignMod),
+        TkAltAssign => Some(AssignAlt),
+        _ => None,
+    }
+    match op {
+        Some(aop) => {
+            let _ = p_bump(mut p)
+            let rhs = parse_assign(mut p)?
+            Ok(p_add(mut p, EAssign(aop, lhs, rhs)))
+        },
+        None => Ok(lhs),
+    }
+}
+
+fn parse_or(mut p: Parser) -> Result[u64, CompileError] {
+    let mut lhs = parse_and(mut p)?
+    while p_eat_kw(mut p, "or") {
+        let rhs = parse_and(mut p)?
+        lhs = p_add(mut p, EBin(OpOr, lhs, rhs))
+    }
+    Ok(lhs)
+}
+
+fn parse_and(mut p: Parser) -> Result[u64, CompileError] {
+    let mut lhs = parse_cmp(mut p)?
+    while p_eat_kw(mut p, "and") {
+        let rhs = parse_cmp(mut p)?
+        lhs = p_add(mut p, EBin(OpAnd, lhs, rhs))
+    }
+    Ok(lhs)
+}
+
+fn parse_cmp(mut p: Parser) -> Result[u64, CompileError] {
+    let mut lhs = parse_add(mut p)?
+    loop {
+        let op: Option[BinOp] = match p_cur(p).kind {
+            TkEq => Some(OpEq),
+            TkNe => Some(OpNe),
+            TkLt => Some(OpLt),
+            TkLe => Some(OpLe),
+            TkGt => Some(OpGt),
+            TkGe => Some(OpGe),
+            _ => None,
+        }
+        match op {
+            Some(bop) => {
+                let _ = p_bump(mut p)
+                let rhs = parse_add(mut p)?
+                lhs = p_add(mut p, EBin(bop, lhs, rhs))
+            },
+            None => break,
+        }
+    }
+    Ok(lhs)
+}
+
+fn parse_add(mut p: Parser) -> Result[u64, CompileError] {
+    let mut lhs = parse_mul(mut p)?
+    loop {
+        let op: Option[BinOp] = match p_cur(p).kind {
+            TkPlus => Some(OpAdd),
+            TkMinus => Some(OpSub),
+            _ => None,
+        }
+        match op {
+            Some(bop) => {
+                let _ = p_bump(mut p)
+                let rhs = parse_mul(mut p)?
+                lhs = p_add(mut p, EBin(bop, lhs, rhs))
+            },
+            None => break,
+        }
+    }
+    Ok(lhs)
+}
+
+fn parse_mul(mut p: Parser) -> Result[u64, CompileError] {
+    let mut lhs = parse_unary(mut p)?
+    loop {
+        let op: Option[BinOp] = match p_cur(p).kind {
+            TkStar => Some(OpMul),
+            TkSlash => Some(OpDiv),
+            TkPercent => Some(OpMod),
+            _ => None,
+        }
+        match op {
+            Some(bop) => {
+                let _ = p_bump(mut p)
+                let rhs = parse_unary(mut p)?
+                lhs = p_add(mut p, EBin(bop, lhs, rhs))
+            },
+            None => break,
+        }
+    }
+    Ok(lhs)
+}
+
+fn parse_unary(mut p: Parser) -> Result[u64, CompileError] {
+    if let TkMinus = p_cur(p).kind {
+        let _ = p_bump(mut p)
+        let inner = parse_unary(mut p)?
+        if let ELitNum(x) = p.exprs[inner] {
+            return Ok(p_add(mut p, ELitNum(-x)))
+        }
+        return Ok(p_add(mut p, ENeg(inner)))
+    }
+    if p_eat_kw(mut p, "try") {
+        let body = parse_unary(mut p)?
+        let handler = if p_eat_kw(mut p, "catch") {
+            Some(parse_unary(mut p)?)
+        } else {
+            None
+        }
+        return Ok(p_add(mut p, ETry(body, handler)))
+    }
+    parse_postfix(mut p)
+}
+
+fn parse_bracket_suffix(mut p: Parser, base: u64) -> Result[u64, CompileError] {
+    let _ = p_bump(mut p)
+    if let TkRBrack = p_cur(p).kind {
+        let _ = p_bump(mut p)
+        let opt = if let TkQuest = p_cur(p).kind {
+            let _ = p_bump(mut p)
+            true
+        } else {
+            false
+        }
+        return Ok(p_add(mut p, EIter(base, opt)))
+    }
+    if let TkColon = p_cur(p).kind {
+        let _ = p_bump(mut p)
+        let end_e = if let TkRBrack = p_cur(p).kind {
+            None
+        } else {
+            Some(parse_pipe_level(mut p, true)?)
+        }
+        let rb = p_bump(mut p)
+        let TkRBrack = rb.kind else {
+            return Error(compile_err("Expected ']' in slice", rb.line, rb.col))
+        }
+        let opt = if let TkQuest = p_cur(p).kind {
+            let _ = p_bump(mut p)
+            true
+        } else {
+            false
+        }
+        return Ok(p_add(mut p, ESlice(base, None, end_e, opt)))
+    }
+    let first = parse_pipe_level(mut p, true)?
+    if let TkColon = p_cur(p).kind {
+        let _ = p_bump(mut p)
+        let end_e = if let TkRBrack = p_cur(p).kind {
+            None
+        } else {
+            Some(parse_pipe_level(mut p, true)?)
+        }
+        let rb = p_bump(mut p)
+        let TkRBrack = rb.kind else {
+            return Error(compile_err("Expected ']' in slice", rb.line, rb.col))
+        }
+        let opt = if let TkQuest = p_cur(p).kind {
+            let _ = p_bump(mut p)
+            true
+        } else {
+            false
+        }
+        return Ok(p_add(mut p, ESlice(base, Some(first), end_e, opt)))
+    }
+    let rb = p_bump(mut p)
+    let TkRBrack = rb.kind else {
+        return Error(compile_err("Expected ']' after index expression", rb.line, rb.col))
+    }
+    let opt = if let TkQuest = p_cur(p).kind {
+        let _ = p_bump(mut p)
+        true
+    } else {
+        false
+    }
+    Ok(p_add(mut p, EIndex(base, first, opt)))
+}
+
+fn parse_postfix(mut p: Parser) -> Result[u64, CompileError] {
+    let mut base = parse_primary(mut p)?
+    loop {
+        let cur = p_cur(p)
+        match cur.kind {
+            TkField(fname) => {
+                let _ = p_bump(mut p)
+                let opt = if let TkQuest = p_cur(p).kind {
+                    let _ = p_bump(mut p)
+                    true
+                } else {
+                    false
+                }
+                base = p_add(mut p, EField(base, clone(fname), opt))
+            },
+            TkDot => {
+                let next = p_peek_at(p, 1)
+                match next.kind {
+                    TkStr(fname) => {
+                        let _ = p_bump(mut p)
+                        let _ = p_bump(mut p)
+                        let opt = if let TkQuest = p_cur(p).kind {
+                            let _ = p_bump(mut p)
+                            true
+                        } else {
+                            false
+                        }
+                        base = p_add(mut p, EField(base, clone(fname), opt))
+                    },
+                    TkStrStart(_) => {
+                        let _ = p_bump(mut p)
+                        let key_e = parse_interp(mut p, None)?
+                        let opt = if let TkQuest = p_cur(p).kind {
+                            let _ = p_bump(mut p)
+                            true
+                        } else {
+                            false
+                        }
+                        base = p_add(mut p, EIndex(base, key_e, opt))
+                    },
+                    TkLBrack => {
+                        let _ = p_bump(mut p)
+                        base = parse_bracket_suffix(mut p, base)?
+                    },
+                    _ => break,
+                }
+            },
+            TkLBrack => {
+                base = parse_bracket_suffix(mut p, base)?
+            },
+            TkQuest => {
+                let _ = p_bump(mut p)
+                base = p_add(mut p, EOpt(base))
+            },
+            _ => break,
+        }
+    }
+    Ok(base)
+}
+
+fn is_const_non_string(p: Parser, id: u64) -> bool {
+    match view p.exprs[id] {
+        ELitNull => true,
+        ELitBool(_) => true,
+        ELitNum(_) => true,
+        EArr(_) => true,
+        EObj(_) => true,
+        _ => false,
+    }
+}
+
+fn parse_object(mut p: Parser) -> Result[u64, CompileError] {
+    let _ = p_bump(mut p)
+    let mut pairs: List[ObjPair] = list.new()
+    if let TkRBrace = p_cur(p).kind {
+        let _ = p_bump(mut p)
+        return Ok(p_add(mut p, EObj(take pairs)))
+    }
+    loop {
+        let tok = p_cur(p)
+        match tok.kind {
+            TkIdent(name) => {
+                let _ = p_bump(mut p)
+                if let TkColon = p_cur(p).kind {
+                    let _ = p_bump(mut p)
+                    let val = parse_pipe_level(mut p, false)?
+                    list.push(
+                        mut pairs,
+                        ObjPair(key: KeyLit(clone(name)), val: val, shorthand_expr_key: false),
+                    )
+                } else {
+                    let id_e = p_add(mut p, EIdentity)
+                    let val = p_add(mut p, EField(id_e, clone(name), false))
+                    list.push(
+                        mut pairs,
+                        ObjPair(key: KeyLit(clone(name)), val: val, shorthand_expr_key: false),
+                    )
+                }
+            },
+            TkStr(name) => {
+                let _ = p_bump(mut p)
+                if let TkColon = p_cur(p).kind {
+                    let _ = p_bump(mut p)
+                    let val = parse_pipe_level(mut p, false)?
+                    list.push(
+                        mut pairs,
+                        ObjPair(key: KeyLit(clone(name)), val: val, shorthand_expr_key: false),
+                    )
+                } else {
+                    let id_e = p_add(mut p, EIdentity)
+                    let val = p_add(mut p, EField(id_e, clone(name), false))
+                    list.push(
+                        mut pairs,
+                        ObjPair(key: KeyLit(clone(name)), val: val, shorthand_expr_key: false),
+                    )
+                }
+            },
+            TkStrStart(_) => {
+                let ke = parse_interp(mut p, None)?
+                if let TkColon = p_cur(p).kind {
+                    let _ = p_bump(mut p)
+                    let val = parse_pipe_level(mut p, false)?
+                    list.push(
+                        mut pairs,
+                        ObjPair(key: KeyExpr(ke), val: val, shorthand_expr_key: false),
+                    )
+                } else {
+                    let id_e = p_add(mut p, EIdentity)
+                    list.push(
+                        mut pairs,
+                        ObjPair(key: KeyExpr(ke), val: id_e, shorthand_expr_key: true),
+                    )
+                }
+            },
+            TkVar(vname) => {
+                let vline = tok.line
+                let _ = p_bump(mut p)
+                if let TkColon = p_cur(p).kind {
+                    let _ = p_bump(mut p)
+                    let val = parse_pipe_level(mut p, false)?
+                    let ke = if vname == "__loc__" {
+                        p_add(mut p, ELoc(vline))
+                    } else {
+                        p_add(mut p, EVar(clone(vname)))
+                    }
+                    list.push(
+                        mut pairs,
+                        ObjPair(key: KeyExpr(ke), val: val, shorthand_expr_key: false),
+                    )
+                } else {
+                    let val = if vname == "__loc__" {
+                        p_add(mut p, ELoc(vline))
+                    } else {
+                        p_add(mut p, EVar(clone(vname)))
+                    }
+                    list.push(
+                        mut pairs,
+                        ObjPair(key: KeyLit(clone(vname)), val: val, shorthand_expr_key: false),
+                    )
+                }
+            },
+            TkLParen => {
+                let kline = tok.line
+                let kcol = tok.col
+                let _ = p_bump(mut p)
+                let ke = parse_pipe_level(mut p, true)?
+                let rp = p_bump(mut p)
+                let TkRParen = rp.kind else {
+                    return Error(compile_err(
+                        "Expected ')' after object key expression",
+                        rp.line,
+                        rp.col,
+                    ))
+                }
+                if is_const_non_string(p, ke) {
+                    return Error(compile_err(
+                        "Cannot use non-string literal as object key",
+                        kline,
+                        kcol,
+                    ))
+                }
+                let col_tok = p_bump(mut p)
+                let TkColon = col_tok.kind else {
+                    return Error(compile_err(
+                        "Expected ':' after object key",
+                        col_tok.line,
+                        col_tok.col,
+                    ))
+                }
+                let val = parse_pipe_level(mut p, false)?
+                list.push(mut pairs, ObjPair(key: KeyExpr(ke), val: val, shorthand_expr_key: false))
+            },
+            _ => {
+                return Error(compile_err(
+                    "May need parentheses around object key expression",
+                    tok.line,
+                    tok.col,
+                ))
+            },
+        }
+        let next = p_cur(p)
+        match next.kind {
+            TkComma => {
+                let _ = p_bump(mut p)
+                if let TkRBrace = p_cur(p).kind {
+                    let _ = p_bump(mut p)
+                    break
+                }
+            },
+            TkRBrace => {
+                let _ = p_bump(mut p)
+                break
+            },
+            _ => {
+                return Error(compile_err(
+                    "Expected ',' or '}' in object constructor",
+                    next.line,
+                    next.col,
+                ))
+            },
+        }
+    }
+    Ok(p_add(mut p, EObj(take pairs)))
+}
+
+fn parse_primary(mut p: Parser) -> Result[u64, CompileError] {
+    let tok = p_cur(p)
+    match tok.kind {
+        TkDotDot => {
+            let _ = p_bump(mut p)
+            Ok(p_add(mut p, ERecurse))
+        },
+        TkField(fname) => {
+            let _ = p_bump(mut p)
+            let id_e = p_add(mut p, EIdentity)
+            let opt = if let TkQuest = p_cur(p).kind {
+                let _ = p_bump(mut p)
+                true
+            } else {
+                false
+            }
+            Ok(p_add(mut p, EField(id_e, clone(fname), opt)))
+        },
+        TkDot => {
+            let _ = p_bump(mut p)
+            let next = p_cur(p)
+            match next.kind {
+                TkStr(fname) => {
+                    let _ = p_bump(mut p)
+                    let id_e = p_add(mut p, EIdentity)
+                    let opt = if let TkQuest = p_cur(p).kind {
+                        let _ = p_bump(mut p)
+                        true
+                    } else {
+                        false
+                    }
+                    Ok(p_add(mut p, EField(id_e, clone(fname), opt)))
+                },
+                TkStrStart(_) => {
+                    let key_e = parse_interp(mut p, None)?
+                    let id_e = p_add(mut p, EIdentity)
+                    let opt = if let TkQuest = p_cur(p).kind {
+                        let _ = p_bump(mut p)
+                        true
+                    } else {
+                        false
+                    }
+                    Ok(p_add(mut p, EIndex(id_e, key_e, opt)))
+                },
+                TkLBrack => {
+                    let id_e = p_add(mut p, EIdentity)
+                    parse_bracket_suffix(mut p, id_e)
+                },
+                _ => Ok(p_add(mut p, EIdentity)),
+            }
+        },
+        TkNum(n) => {
+            let _ = p_bump(mut p)
+            Ok(p_add(mut p, ELitNum(n)))
+        },
+        TkStr(s) => {
+            let _ = p_bump(mut p)
+            Ok(p_add(mut p, ELitStr(clone(s))))
+        },
+        TkStrStart(_) => parse_interp(mut p, None),
+        TkFormat(fname) => {
+            let _ = p_bump(mut p)
+            let fk = parse_format_kind(clone(fname), tok.line, tok.col)?
+            match p_cur(p).kind {
+                TkStr(s) => {
+                    let _ = p_bump(mut p)
+                    let mut parts: List[StrPart] = list.new()
+                    list.push(mut parts, PartLit(clone(s)))
+                    Ok(p_add(mut p, EInterp(Some(fk), take parts)))
+                },
+                TkStrStart(_) => parse_interp(mut p, Some(fk)),
+                _ => Ok(p_add(mut p, EFormat(fk))),
+            }
+        },
+        TkVar(vname) => {
+            let _ = p_bump(mut p)
+            if vname == "__loc__" {
+                Ok(p_add(mut p, ELoc(tok.line)))
+            } else {
+                Ok(p_add(mut p, EVar(clone(vname))))
+            }
+        },
+        TkLParen => {
+            let _ = p_bump(mut p)
+            let inner = parse_pipe_level(mut p, true)?
+            let rp = p_bump(mut p)
+            let TkRParen = rp.kind else {
+                return Error(compile_err("Expected ')'", rp.line, rp.col))
+            }
+            Ok(inner)
+        },
+        TkLBrack => {
+            let _ = p_bump(mut p)
+            if let TkRBrack = p_cur(p).kind {
+                let _ = p_bump(mut p)
+                return Ok(p_add(mut p, EArr(None)))
+            }
+            let inner = parse_pipe_level(mut p, true)?
+            let rb = p_bump(mut p)
+            let TkRBrack = rb.kind else {
+                return Error(compile_err("Expected ']'", rb.line, rb.col))
+            }
+            Ok(p_add(mut p, EArr(Some(inner))))
+        },
+        TkLBrace => parse_object(mut p),
+        TkIdent(name) => {
+            if name == "null" {
+                let _ = p_bump(mut p)
+                Ok(p_add(mut p, ELitNull))
+            } else if name == "true" {
+                let _ = p_bump(mut p)
+                Ok(p_add(mut p, ELitBool(true)))
+            } else if name == "false" {
+                let _ = p_bump(mut p)
+                Ok(p_add(mut p, ELitBool(false)))
+            } else if name == "if" {
+                let _ = p_bump(mut p)
+                let cond = parse_pipe_level(mut p, true)?
+                p_expect_kw(mut p, "then")?
+                let then_br = parse_pipe_level(mut p, true)?
+                let mut elifs: List[ElifBranch] = list.new()
+                while p_eat_kw(mut p, "elif") {
+                    let ec = parse_pipe_level(mut p, true)?
+                    p_expect_kw(mut p, "then")?
+                    let et = parse_pipe_level(mut p, true)?
+                    list.push(mut elifs, ElifBranch(cond: ec, then_br: et))
+                }
+                let else_br = if p_eat_kw(mut p, "else") {
+                    Some(parse_pipe_level(mut p, true)?)
+                } else {
+                    None
+                }
+                p_expect_kw(mut p, "end")?
+                Ok(p_add(mut p, EIf(cond, then_br, take elifs, else_br)))
+            } else if name == "reduce" {
+                let _ = p_bump(mut p)
+                let gen = parse_alt(mut p)?
+                p_expect_kw(mut p, "as")?
+                let pat = parse_pattern(mut p)?
+                let lp = p_bump(mut p)
+                let TkLParen = lp.kind else {
+                    return Error(compile_err("Expected '(' in reduce", lp.line, lp.col))
+                }
+                let init = parse_pipe_level(mut p, true)?
+                let semi = p_bump(mut p)
+                let TkSemi = semi.kind else {
+                    return Error(compile_err("Expected ';' in reduce", semi.line, semi.col))
+                }
+                let update = parse_pipe_level(mut p, true)?
+                let rp = p_bump(mut p)
+                let TkRParen = rp.kind else {
+                    return Error(compile_err("Expected ')' in reduce", rp.line, rp.col))
+                }
+                Ok(p_add(mut p, EReduce(gen, pat, init, update)))
+            } else if name == "foreach" {
+                let _ = p_bump(mut p)
+                let gen = parse_alt(mut p)?
+                p_expect_kw(mut p, "as")?
+                let pat = parse_pattern(mut p)?
+                let lp = p_bump(mut p)
+                let TkLParen = lp.kind else {
+                    return Error(compile_err("Expected '(' in foreach", lp.line, lp.col))
+                }
+                let init = parse_pipe_level(mut p, true)?
+                let semi = p_bump(mut p)
+                let TkSemi = semi.kind else {
+                    return Error(compile_err("Expected ';' in foreach", semi.line, semi.col))
+                }
+                let update = parse_pipe_level(mut p, true)?
+                let extract = if let TkSemi = p_cur(p).kind {
+                    let _ = p_bump(mut p)
+                    Some(parse_pipe_level(mut p, true)?)
+                } else {
+                    None
+                }
+                let rp = p_bump(mut p)
+                let TkRParen = rp.kind else {
+                    return Error(compile_err("Expected ')' in foreach", rp.line, rp.col))
+                }
+                Ok(p_add(mut p, EForeach(gen, pat, init, update, extract)))
+            } else if name == "break" {
+                let _ = p_bump(mut p)
+                let vtok = p_bump(mut p)
+                let TkVar(lname) = vtok.kind else {
+                    return Error(compile_err("Expected $label after 'break'", vtok.line, vtok.col))
+                }
+                Ok(p_add(mut p, EBreak(clone(lname))))
+            } else if name == "import" || name == "include" {
+                Error(compile_err(
+                    "Module imports/includes are not supported in this build",
+                    tok.line,
+                    tok.col,
+                ))
+            } else if is_keyword_ident(name) {
+                Error(compile_err("Unexpected keyword '\(name)'", tok.line, tok.col))
+            } else {
+                let _ = p_bump(mut p)
+                let mut args: List[u64] = list.new()
+                if let TkLParen = p_cur(p).kind {
+                    let _ = p_bump(mut p)
+                    if let TkRParen = p_cur(p).kind {
+                        let _ = p_bump(mut p)
+                    } else {
+                        loop {
+                            let arg = parse_pipe_level(mut p, true)?
+                            list.push(mut args, arg)
+                            let sep = p_cur(p)
+                            match sep.kind {
+                                TkSemi => {
+                                    let _ = p_bump(mut p)
+                                },
+                                TkRParen => {
+                                    let _ = p_bump(mut p)
+                                    break
+                                },
+                                _ => {
+                                    return Error(compile_err(
+                                        "Expected ';' or ')' in function call arguments",
+                                        sep.line,
+                                        sep.col,
+                                    ))
+                                },
+                            }
+                        }
+                    }
+                }
+                Ok(p_add(mut p, ECall(clone(name), take args)))
+            }
+        },
+        _ => Error(compile_err("Syntax error: unexpected token", tok.line, tok.col)),
+    }
+}
+
+fn validate_calls(
+    prog: Program,
+    id: u64,
+    mut scope: List[(String, u64)],
+) -> Result[(), CompileError] {
+    match view prog.exprs[id] {
+        EIdentity => Ok(()),
+        ERecurse => Ok(()),
+        ELitNull => Ok(()),
+        ELitBool(_) => Ok(()),
+        ELitNum(_) => Ok(()),
+        ELitStr(_) => Ok(()),
+        EFormat(_) => Ok(()),
+        EVar(_) => Ok(()),
+        ELoc(_) => Ok(()),
+        EBreak(_) => Ok(()),
+        EInterp(_, parts) => {
+            for i in 0u64 .. list.len(parts) {
+                if let PartExpr(eid) = view parts[i] {
+                    validate_calls(prog, eid, mut scope)?
+                }
+            }
+            Ok(())
+        },
+        EPipe(a, b) => {
+            validate_calls(prog, a, mut scope)?
+            validate_calls(prog, b, mut scope)
+        },
+        EComma(a, b) => {
+            validate_calls(prog, a, mut scope)?
+            validate_calls(prog, b, mut scope)
+        },
+        EBind(a, pat, b) => {
+            validate_calls(prog, a, mut scope)?
+            validate_pat(prog, pat, mut scope)?
+            validate_calls(prog, b, mut scope)
+        },
+        EBin(_, a, b) => {
+            validate_calls(prog, a, mut scope)?
+            validate_calls(prog, b, mut scope)
+        },
+        ENeg(a) => validate_calls(prog, a, mut scope),
+        EAssign(_, a, b) => {
+            validate_calls(prog, a, mut scope)?
+            validate_calls(prog, b, mut scope)
+        },
+        EField(a, _, _) => validate_calls(prog, a, mut scope),
+        EIndex(a, b, _) => {
+            validate_calls(prog, a, mut scope)?
+            validate_calls(prog, b, mut scope)
+        },
+        ESlice(a, s, e, _) => {
+            validate_calls(prog, a, mut scope)?
+            if let Some(se) = s {
+                validate_calls(prog, se, mut scope)?
+            }
+            if let Some(ee) = e {
+                validate_calls(prog, ee, mut scope)?
+            }
+            Ok(())
+        },
+        EIter(a, _) => validate_calls(prog, a, mut scope),
+        EOpt(a) => validate_calls(prog, a, mut scope),
+        EArr(opt) => match opt {
+            Some(a) => validate_calls(prog, a, mut scope),
+            None => Ok(()),
+        },
+        EObj(pairs) => {
+            for i in 0u64 .. list.len(pairs) {
+                if let KeyExpr(ke) = view pairs[i].key {
+                    validate_calls(prog, ke, mut scope)?
+                }
+                validate_calls(prog, pairs[i].val, mut scope)?
+            }
+            Ok(())
+        },
+        EIf(c, t, elifs, el) => {
+            validate_calls(prog, c, mut scope)?
+            validate_calls(prog, t, mut scope)?
+            for i in 0u64 .. list.len(elifs) {
+                validate_calls(prog, elifs[i].cond, mut scope)?
+                validate_calls(prog, elifs[i].then_br, mut scope)?
+            }
+            if let Some(e) = el {
+                validate_calls(prog, e, mut scope)?
+            }
+            Ok(())
+        },
+        ETry(a, h) => {
+            validate_calls(prog, a, mut scope)?
+            if let Some(he) = h {
+                validate_calls(prog, he, mut scope)?
+            }
+            Ok(())
+        },
+        EReduce(g, pat, init, upd) => {
+            validate_calls(prog, g, mut scope)?
+            validate_pat(prog, pat, mut scope)?
+            validate_calls(prog, init, mut scope)?
+            validate_calls(prog, upd, mut scope)
+        },
+        EForeach(g, pat, init, upd, ext) => {
+            validate_calls(prog, g, mut scope)?
+            validate_pat(prog, pat, mut scope)?
+            validate_calls(prog, init, mut scope)?
+            validate_calls(prog, upd, mut scope)?
+            if let Some(ex) = ext {
+                validate_calls(prog, ex, mut scope)?
+            }
+            Ok(())
+        },
+        ELabel(_, body) => validate_calls(prog, body, mut scope),
+        EDefs(defs, body) => {
+            let saved = list.len(scope)
+            for i in 0u64 .. list.len(defs) {
+                let d_name = clone(defs[i].name)
+                let d_arity = list.len(defs[i].params)
+                list.push(mut scope, (take d_name, d_arity))
+                let before_params = list.len(scope)
+                for j in 0u64 .. d_arity {
+                    if !defs[i].params[j].is_value {
+                        list.push(mut scope, (clone(defs[i].params[j].name), 0u64))
+                    }
+                }
+                validate_calls(prog, defs[i].body, mut scope)?
+                list.truncate(mut scope, before_params)
+            }
+            let res = validate_calls(prog, body, mut scope)
+            list.truncate(mut scope, saved)
+            res
+        },
+        ECall(name, args) => {
+            let arity = list.len(args)
+            for i in 0u64 .. arity {
+                validate_calls(prog, args[i], mut scope)?
+            }
+            if is_builtin(name, arity) {
+                return Ok(())
+            }
+            let mut found = false
+            let mut i = list.len(scope)
+            while i > 0 {
+                i -= 1
+                let (sn, sa) = view scope[i]
+                if sn == name && sa == arity {
+                    found = true
+                    break
+                }
+            }
+            if !found {
+                return Error(compile_err("\(name)/\(arity) is not defined", 1, 1))
+            }
+            Ok(())
+        },
+    }
+}
+
+fn validate_pat(
+    prog: Program,
+    pid: u64,
+    mut scope: List[(String, u64)],
+) -> Result[(), CompileError] {
+    match view prog.patterns[pid] {
+        PatVar(_) => Ok(()),
+        PatArr(ps) => {
+            for i in 0u64 .. list.len(ps) {
+                validate_pat(prog, ps[i], mut scope)?
+            }
+            Ok(())
+        },
+        PatObj(es) => {
+            for i in 0u64 .. list.len(es) {
+                if let KeyExpr(ke) = view es[i].key {
+                    validate_calls(prog, ke, mut scope)?
+                }
+                validate_pat(prog, es[i].pat, mut scope)?
+            }
+            Ok(())
+        },
+        PatAlt(ps) => {
+            for i in 0u64 .. list.len(ps) {
+                validate_pat(prog, ps[i], mut scope)?
+            }
+            Ok(())
+        },
+    }
+}
+
+pub fn parse_filter(src: String) -> Result[Program, CompileError] {
+    let toks = tokenize(src)?
+    let mut p = Parser(toks: take toks, at: 0, exprs: list.new(), patterns: list.new())
+    if p_is_kw(p, "module") {
+        let _ = p_bump(mut p)
+        let _ = parse_pipe_level(mut p, false)?
+        let st = p_bump(mut p)
+        let TkSemi = st.kind else {
+            return Error(compile_err("Expected ';' after module metadata", st.line, st.col))
+        }
+    }
+    if p_is_kw(p, "import") || p_is_kw(p, "include") {
+        let t = p_cur(p)
+        return Error(compile_err(
+            "Module imports/includes are not supported in this build",
+            t.line,
+            t.col,
+        ))
+    }
+    let root = parse_pipe_level(mut p, true)?
+    let end_tok = p_cur(p)
+    let TkEof = end_tok.kind else {
+        return Error(compile_err(
+            "Syntax error: unexpected trailing token",
+            end_tok.line,
+            end_tok.col,
+        ))
+    }
+    let Parser(exprs: take exprs, patterns: take patterns, ..) = take p
+    let prog = Program(exprs: take exprs, patterns: take patterns, root: root)
+    let mut scope: List[(String, u64)] = list.new()
+    validate_calls(prog, root, mut scope)?
+    Ok(take prog)
+}

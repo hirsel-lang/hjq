@@ -1,0 +1,904 @@
+// Pure-Hirsel backtracking regex engine for jq regex builtins (test, match, capture, scan, sub, gsub, split/2, splits).
+
+const RE_NONE: u64 = 0xffffffffffffffffu64
+
+pub type ReFlags {
+    global: bool,
+    icase: bool,
+    multiline: bool,
+    dotall: bool,
+    extended: bool,
+    ignore_empty: bool,
+}
+
+pub fn parse_re_flags(s: String) -> Result[ReFlags, EvalError] {
+    let mut f = ReFlags(
+        global: false,
+        icase: false,
+        multiline: false,
+        dotall: false,
+        extended: false,
+        ignore_empty: false,
+    )
+    let b = string.as_bytes(s)
+    for i in 0u64 .. list.len(b) {
+        let c = b[i]
+        if c == b'g' {
+            f.global = true
+        } else if c == b'i' {
+            f.icase = true
+        } else if c == b'm' {
+            f.dotall = true
+        } else if c == b's' {
+            f.dotall = true
+        } else if c == b'p' {
+            f.dotall = true
+            f.multiline = true
+        } else if c == b'x' {
+            f.extended = true
+        } else if c == b'n' {
+            f.ignore_empty = true
+        } else if c == b'l' {
+            // longest match flag accepted
+        } else {
+            return Error(runtime_err("\(s) is not a valid regex flag"))
+        }
+    }
+    Ok(take f)
+}
+
+type ReClass {
+    negated: bool,
+    ranges: List[(u32, u32)],
+    word: bool,
+    digit: bool,
+    space: bool,
+    not_word: bool,
+    not_digit: bool,
+    not_space: bool,
+}
+
+type ReOp =
+    OpChar(u32, bool)
+    | OpDot(bool)
+    | OpClass(u64, bool)
+    | OpAnchorStart(bool)
+    | OpAnchorEnd(bool)
+    | OpWordBoundary(bool)
+    | OpSplit(u64, u64)
+    | OpJmp(u64)
+    | OpSave(u64)
+    | OpDone
+
+pub type CompiledRegex {
+    ops: List[ReOp],
+    classes: List[ReClass],
+    group_count: u64,
+    group_names: List[Option[String]],
+    flags: ReFlags,
+}
+
+type ReNode =
+    NEmpty
+    | NChar(u32, bool)
+    | NDot(bool)
+    | NClass(u64, bool)
+    | NStart(bool)
+    | NEnd(bool)
+    | NBoundary(bool)
+    | NSeq(List[u64])
+    | NAlt(u64, u64)
+    | NRep(u64, u64, u64, bool)
+    | NGroup(u64, u64)
+
+type ReParser {
+    src: Bytes,
+    at: u64,
+    nodes: List[ReNode],
+    classes: List[ReClass],
+    group_count: u64,
+    group_names: List[Option[String]],
+    icase: bool,
+    dotall: bool,
+    multiline: bool,
+    extended: bool,
+}
+
+fn rp_add(mut p: ReParser, take n: ReNode) -> u64 {
+    let id = list.len(p.nodes)
+    list.push(mut p.nodes, take n)
+    id
+}
+
+fn rp_skip_x(mut p: ReParser) {
+    if !p.extended {
+        return
+    }
+    let n = list.len(p.src)
+    while p.at < n {
+        let c = p.src[p.at]
+        if c == b' ' || c == b'\t' || c == b'\n' || c == b'\r' {
+            p.at += 1
+        } else if c == b'#' {
+            while p.at < n && p.src[p.at] != b'\n' {
+                p.at += 1
+            }
+        } else {
+            break
+        }
+    }
+}
+
+fn re_ascii_lower_cp(cp: u32) -> u32 noalloc {
+    if cp >= 65 && cp <= 90 {
+        cp + 32
+    } else {
+        cp
+    }
+}
+
+fn is_word_cp(cp: u32) -> bool noalloc {
+    (cp >= 48 && cp <= 57) || (cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122) || cp == 95
+}
+
+fn is_digit_cp(cp: u32) -> bool noalloc {
+    cp >= 48 && cp <= 57
+}
+
+fn is_space_cp(cp: u32) -> bool noalloc {
+    cp == 32 || cp == 9 || cp == 10 || cp == 11 || cp == 12 || cp == 13
+}
+
+fn rp_escape_char(mut p: ReParser) -> Result[u32, EvalError] {
+    if p.at >= list.len(p.src) {
+        return Error(runtime_err("Invalid regex: trailing backslash"))
+    }
+    let c = p.src[p.at]
+    p.at += 1
+    if c == b'n' {
+        Ok(10)
+    } else if c == b'r' {
+        Ok(13)
+    } else if c == b't' {
+        Ok(9)
+    } else if c == b'f' {
+        Ok(12)
+    } else if c == b'v' {
+        Ok(11)
+    } else if c == b'0' {
+        Ok(0)
+    } else {
+        Ok(int.widen(c))
+    }
+}
+
+fn rp_parse_class(mut p: ReParser) -> Result[u64, EvalError] {
+    let n = list.len(p.src)
+    p.at += 1
+    let mut cls = ReClass(
+        negated: false,
+        ranges: list.new(),
+        word: false,
+        digit: false,
+        space: false,
+        not_word: false,
+        not_digit: false,
+        not_space: false,
+    )
+    if p.at < n && p.src[p.at] == b'^' {
+        cls.negated = true
+        p.at += 1
+    }
+    let mut first = true
+    while p.at < n {
+        if !first && p.src[p.at] == b']' {
+            p.at += 1
+            let cid = list.len(p.classes)
+            let icase = p.icase
+            list.push(mut p.classes, take cls)
+            return Ok(rp_add(mut p, NClass(cid, icase)))
+        }
+        first = false
+        if p.src[p.at] == b'\\' && p.at + 1 < n {
+            let e = p.src[p.at + 1]
+            if e == b'w' {
+                cls.word = true
+                p.at += 2
+                continue
+            } else if e == b'W' {
+                cls.not_word = true
+                p.at += 2
+                continue
+            } else if e == b'd' {
+                cls.digit = true
+                p.at += 2
+                continue
+            } else if e == b'D' {
+                cls.not_digit = true
+                p.at += 2
+                continue
+            } else if e == b's' {
+                cls.space = true
+                p.at += 2
+                continue
+            } else if e == b'S' {
+                cls.not_space = true
+                p.at += 2
+                continue
+            }
+        }
+        let lo = if p.src[p.at] == b'\\' {
+            p.at += 1
+            rp_escape_char(mut p)?
+        } else {
+            let (cp, w) = decode_utf8_at(p.src, p.at)
+            p.at += w
+            cp
+        }
+        if p.at + 1 < n && p.src[p.at] == b'-' && p.src[p.at + 1] != b']' {
+            p.at += 1
+            let hi = if p.src[p.at] == b'\\' {
+                p.at += 1
+                rp_escape_char(mut p)?
+            } else {
+                let (cp, w) = decode_utf8_at(p.src, p.at)
+                p.at += w
+                cp
+            }
+            list.push(mut cls.ranges, (lo, hi))
+        } else {
+            list.push(mut cls.ranges, (lo, lo))
+        }
+    }
+    Error(runtime_err("Invalid regex: unclosed character class"))
+}
+
+fn rp_parse_alt(mut p: ReParser) -> Result[u64, EvalError] {
+    let mut lhs = rp_parse_seq(mut p)?
+    loop {
+        rp_skip_x(mut p)
+        if p.at < list.len(p.src) && p.src[p.at] == b'|' {
+            p.at += 1
+            let rhs = rp_parse_seq(mut p)?
+            lhs = rp_add(mut p, NAlt(lhs, rhs))
+        } else {
+            break
+        }
+    }
+    Ok(lhs)
+}
+
+fn rp_parse_seq(mut p: ReParser) -> Result[u64, EvalError] {
+    let mut items: List[u64] = list.new()
+    loop {
+        rp_skip_x(mut p)
+        if p.at >= list.len(p.src) {
+            break
+        }
+        let c = p.src[p.at]
+        if c == b'|' || c == b')' {
+            break
+        }
+        let item = rp_parse_quant(mut p)?
+        list.push(mut items, item)
+    }
+    if list.len(items) == 0 {
+        Ok(rp_add(mut p, NEmpty))
+    } else if list.len(items) == 1 {
+        Ok(items[0])
+    } else {
+        Ok(rp_add(mut p, NSeq(take items)))
+    }
+}
+
+fn rp_parse_uint(mut p: ReParser) -> Option[u64] {
+    let n = list.len(p.src)
+    let start = p.at
+    let mut val = 0u64
+    while p.at < n && p.src[p.at] >= b'0' && p.src[p.at] <= b'9' {
+        val = val * 10 + int.widen(p.src[p.at] - b'0')
+        p.at += 1
+    }
+    if p.at == start {
+        None
+    } else {
+        Some(val)
+    }
+}
+
+fn rp_parse_quant(mut p: ReParser) -> Result[u64, EvalError] {
+    let mut atom = rp_parse_atom(mut p)?
+    loop {
+        rp_skip_x(mut p)
+        if p.at >= list.len(p.src) {
+            break
+        }
+        let c = p.src[p.at]
+        if c == b'*' {
+            p.at += 1
+            let greedy = if p.at < list.len(p.src) && p.src[p.at] == b'?' {
+                p.at += 1
+                false
+            } else {
+                true
+            }
+            atom = rp_add(mut p, NRep(atom, 0, RE_NONE, greedy))
+        } else if c == b'+' {
+            p.at += 1
+            let greedy = if p.at < list.len(p.src) && p.src[p.at] == b'?' {
+                p.at += 1
+                false
+            } else {
+                true
+            }
+            atom = rp_add(mut p, NRep(atom, 1, RE_NONE, greedy))
+        } else if c == b'?' {
+            p.at += 1
+            let greedy = if p.at < list.len(p.src) && p.src[p.at] == b'?' {
+                p.at += 1
+                false
+            } else {
+                true
+            }
+            atom = rp_add(mut p, NRep(atom, 0, 1, greedy))
+        } else if c == b'{' {
+            let saved = p.at
+            p.at += 1
+            let Some(lo) = rp_parse_uint(mut p) else {
+                p.at = saved
+                break
+            }
+            let mut hi = lo
+            if p.at < list.len(p.src) && p.src[p.at] == b',' {
+                p.at += 1
+                if p.at < list.len(p.src) && p.src[p.at] == b'}' {
+                    hi = RE_NONE
+                } else {
+                    match rp_parse_uint(mut p) {
+                        Some(h) => {
+                            hi = h
+                        },
+                        None => {
+                            p.at = saved
+                            break
+                        },
+                    }
+                }
+            }
+            if p.at < list.len(p.src) && p.src[p.at] == b'}' {
+                p.at += 1
+                let greedy = if p.at < list.len(p.src) && p.src[p.at] == b'?' {
+                    p.at += 1
+                    false
+                } else {
+                    true
+                }
+                atom = rp_add(mut p, NRep(atom, lo, hi, greedy))
+            } else {
+                p.at = saved
+                break
+            }
+        } else {
+            break
+        }
+    }
+    Ok(atom)
+}
+
+fn rp_parse_atom(mut p: ReParser) -> Result[u64, EvalError] {
+    let n = list.len(p.src)
+    let c = p.src[p.at]
+    if c == b'(' {
+        p.at += 1
+        let mut capture = true
+        let mut gname: Option[String] = None
+        let saved_icase = p.icase
+        let saved_dotall = p.dotall
+        let saved_multi = p.multiline
+        let saved_ext = p.extended
+        if p.at < n && p.src[p.at] == b'?' {
+            p.at += 1
+            if p.at < n && p.src[p.at] == b':' {
+                capture = false
+                p.at += 1
+            } else if p.at < n && p.src[p.at] == b'<' {
+                p.at += 1
+                let name_start = p.at
+                while p.at < n && p.src[p.at] != b'>' {
+                    p.at += 1
+                }
+                if p.at >= n {
+                    return Error(runtime_err("Invalid regex: unclosed named group"))
+                }
+                let nm = match string.view_utf8(list.slice(p.src, name_start, p.at)) {
+                    Some(s) => string.from(s),
+                    None => string.lossy_utf8(list.slice(p.src, name_start, p.at)),
+                }
+                p.at += 1
+                gname = Some(take nm)
+            } else if p.at + 1 < n && p.src[p.at] == b'P' && p.src[p.at + 1] == b'<' {
+                p.at += 2
+                let name_start = p.at
+                while p.at < n && p.src[p.at] != b'>' {
+                    p.at += 1
+                }
+                if p.at >= n {
+                    return Error(runtime_err("Invalid regex: unclosed named group"))
+                }
+                let nm = match string.view_utf8(list.slice(p.src, name_start, p.at)) {
+                    Some(s) => string.from(s),
+                    None => string.lossy_utf8(list.slice(p.src, name_start, p.at)),
+                }
+                p.at += 1
+                gname = Some(take nm)
+            } else {
+                capture = false
+                let mut neg = false
+                while p.at < n && p.src[p.at] != b':' && p.src[p.at] != b')' {
+                    let fc = p.src[p.at]
+                    p.at += 1
+                    if fc == b'-' {
+                        neg = true
+                    } else if fc == b'i' {
+                        p.icase = !neg
+                    } else if fc == b's' || fc == b'm' {
+                        p.dotall = !neg
+                    } else if fc == b'x' {
+                        p.extended = !neg
+                    }
+                }
+                if p.at < n && p.src[p.at] == b')' {
+                    p.at += 1
+                    return Ok(rp_add(mut p, NEmpty))
+                }
+                if p.at < n && p.src[p.at] == b':' {
+                    p.at += 1
+                }
+            }
+        }
+        let gid = if capture {
+            p.group_count += 1
+            list.push(mut p.group_names, take gname)
+            p.group_count
+        } else {
+            0u64
+        }
+        let inner = rp_parse_alt(mut p)?
+        p.icase = saved_icase
+        p.dotall = saved_dotall
+        p.multiline = saved_multi
+        p.extended = saved_ext
+        if p.at >= n || p.src[p.at] != b')' {
+            return Error(runtime_err("Invalid regex: unclosed '('"))
+        }
+        p.at += 1
+        if capture {
+            Ok(rp_add(mut p, NGroup(gid, inner)))
+        } else {
+            Ok(inner)
+        }
+    } else if c == b'[' {
+        rp_parse_class(mut p)
+    } else if c == b'.' {
+        p.at += 1
+        let dotall = p.dotall
+        Ok(rp_add(mut p, NDot(dotall)))
+    } else if c == b'^' {
+        p.at += 1
+        Ok(rp_add(mut p, NStart(true)))
+    } else if c == b'$' {
+        p.at += 1
+        Ok(rp_add(mut p, NEnd(true)))
+    } else if c == b'\\' {
+        p.at += 1
+        if p.at >= n {
+            return Error(runtime_err("Invalid regex: trailing backslash"))
+        }
+        let e = p.src[p.at]
+        if e == b'b' {
+            p.at += 1
+            Ok(rp_add(mut p, NBoundary(false)))
+        } else if e == b'B' {
+            p.at += 1
+            Ok(rp_add(mut p, NBoundary(true)))
+        } else if e == b'A' {
+            p.at += 1
+            Ok(rp_add(mut p, NStart(false)))
+        } else if e == b'z' || e == b'Z' {
+            p.at += 1
+            Ok(rp_add(mut p, NEnd(false)))
+        } else if e == b'w' || e == b'W' || e == b'd' || e == b'D' || e == b's' || e == b'S' {
+            p.at += 1
+            let mut cls = ReClass(
+                negated: false,
+                ranges: list.new(),
+                word: e == b'w',
+                digit: e == b'd',
+                space: e == b's',
+                not_word: e == b'W',
+                not_digit: e == b'D',
+                not_space: e == b'S',
+            )
+            let cid = list.len(p.classes)
+            let icase = p.icase
+            list.push(mut p.classes, take cls)
+            Ok(rp_add(mut p, NClass(cid, icase)))
+        } else {
+            let cp = rp_escape_char(mut p)?
+            let icase = p.icase
+            Ok(rp_add(mut p, NChar(cp, icase)))
+        }
+    } else {
+        let (cp, w) = decode_utf8_at(p.src, p.at)
+        p.at += w
+        let icase = p.icase
+        Ok(rp_add(mut p, NChar(cp, icase)))
+    }
+}
+
+fn compile_node(nodes: List[ReNode], nid: u64, mut ops: List[ReOp]) {
+    match view nodes[nid] {
+        NEmpty => {},
+        NChar(cp, ic) => list.push(mut ops, OpChar(cp, ic)),
+        NDot(da) => list.push(mut ops, OpDot(da)),
+        NClass(cid, ic) => list.push(mut ops, OpClass(cid, ic)),
+        NStart(m) => list.push(mut ops, OpAnchorStart(m)),
+        NEnd(m) => list.push(mut ops, OpAnchorEnd(m)),
+        NBoundary(neg) => list.push(mut ops, OpWordBoundary(neg)),
+        NSeq(items) => {
+            for i in 0u64 .. list.len(items) {
+                compile_node(nodes, items[i], mut ops)
+            }
+        },
+        NAlt(a, b) => {
+            let split_idx = list.len(ops)
+            list.push(mut ops, OpSplit(0, 0))
+            let a_start = list.len(ops)
+            compile_node(nodes, a, mut ops)
+            let jmp_idx = list.len(ops)
+            list.push(mut ops, OpJmp(0))
+            let b_start = list.len(ops)
+            compile_node(nodes, b, mut ops)
+            let end_idx = list.len(ops)
+            ops[split_idx] = OpSplit(a_start, b_start)
+            ops[jmp_idx] = OpJmp(end_idx)
+        },
+        NGroup(gid, inner) => {
+            list.push(mut ops, OpSave(gid * 2))
+            compile_node(nodes, inner, mut ops)
+            list.push(mut ops, OpSave(gid * 2 + 1))
+        },
+        NRep(inner, lo, hi, greedy) => {
+            for _ in 0u64 .. lo {
+                compile_node(nodes, inner, mut ops)
+            }
+            if hi == RE_NONE {
+                let loop_start = list.len(ops)
+                let split_idx = list.len(ops)
+                list.push(mut ops, OpSplit(0, 0))
+                let body_start = list.len(ops)
+                compile_node(nodes, inner, mut ops)
+                list.push(mut ops, OpJmp(loop_start))
+                let end_idx = list.len(ops)
+                if greedy {
+                    ops[split_idx] = OpSplit(body_start, end_idx)
+                } else {
+                    ops[split_idx] = OpSplit(end_idx, body_start)
+                }
+            } else if hi > lo {
+                let rem = hi - lo
+                for _ in 0u64 .. rem {
+                    let split_idx = list.len(ops)
+                    list.push(mut ops, OpSplit(0, 0))
+                    let body_start = list.len(ops)
+                    compile_node(nodes, inner, mut ops)
+                    let end_idx = list.len(ops)
+                    if greedy {
+                        ops[split_idx] = OpSplit(body_start, end_idx)
+                    } else {
+                        ops[split_idx] = OpSplit(end_idx, body_start)
+                    }
+                }
+            }
+        },
+    }
+}
+
+pub fn compile_regex(pattern: String, flags: ReFlags) -> Result[CompiledRegex, EvalError] {
+    let mut p = ReParser(
+        src: clone(string.as_bytes(pattern)),
+        at: 0,
+        nodes: list.new(),
+        classes: list.new(),
+        group_count: 0,
+        group_names: list.new(),
+        icase: flags.icase,
+        dotall: flags.dotall,
+        multiline: flags.multiline,
+        extended: flags.extended,
+    )
+    let root = rp_parse_alt(mut p)?
+    rp_skip_x(mut p)
+    if p.at < list.len(p.src) {
+        return Error(runtime_err("Invalid regex: unexpected trailing token"))
+    }
+    let mut ops: List[ReOp] = list.new()
+    list.push(mut ops, OpSave(0))
+    compile_node(p.nodes, root, mut ops)
+    list.push(mut ops, OpSave(1))
+    list.push(mut ops, OpDone)
+    let ReParser(
+        classes: take classes,
+        group_count: group_count,
+        group_names: take group_names,
+        ..,
+    ) = take p
+    Ok(CompiledRegex(
+        ops: take ops,
+        classes: take classes,
+        group_count: group_count,
+        group_names: take group_names,
+        flags: flags,
+    ))
+}
+
+fn match_class(cls: ReClass, cp: u32, icase: bool) -> bool noalloc {
+    let mut hit = false
+    if cls.word && is_word_cp(cp) {
+        hit = true
+    } else if cls.not_word && !is_word_cp(cp) {
+        hit = true
+    } else if cls.digit && is_digit_cp(cp) {
+        hit = true
+    } else if cls.not_digit && !is_digit_cp(cp) {
+        hit = true
+    } else if cls.space && is_space_cp(cp) {
+        hit = true
+    } else if cls.not_space && !is_space_cp(cp) {
+        hit = true
+    } else {
+        let c = if icase {
+            re_ascii_lower_cp(cp)
+        } else {
+            cp
+        }
+        for i in 0u64 .. list.len(cls.ranges) {
+            let (lo, hi) = cls.ranges[i]
+            let rlo = if icase {
+                re_ascii_lower_cp(lo)
+            } else {
+                lo
+            }
+            let rhi = if icase {
+                re_ascii_lower_cp(hi)
+            } else {
+                hi
+            }
+            if c >= rlo && c <= rhi {
+                hit = true
+                break
+            }
+        }
+    }
+    if cls.negated {
+        !hit
+    } else {
+        hit
+    }
+}
+
+pub type ReMatch {
+    slots: List[u64],
+}
+
+fn run_vm_at(
+    re: CompiledRegex,
+    hay: Bytes,
+    pc: u64,
+    pos: u64,
+    mut slots: List[u64],
+    mut steps: u64,
+) -> Option[List[u64]] {
+    let mut cur_pc = pc
+    let mut cur_pos = pos
+    let n = list.len(hay)
+    loop {
+        steps += 1
+        if steps > 2000000 {
+            return None
+        }
+        match view re.ops[cur_pc] {
+            OpDone => return Some(clone(slots)),
+            OpJmp(target) => {
+                cur_pc = target
+            },
+            OpSave(slot) => {
+                let old = slots[slot]
+                slots[slot] = cur_pos
+                let res = run_vm_at(re, hay, cur_pc + 1, cur_pos, mut slots, mut steps)
+                if let Some(_) = view res {
+                    return take res
+                }
+                slots[slot] = old
+                return None
+            },
+            OpSplit(a, b) => {
+                let res = run_vm_at(re, hay, a, cur_pos, mut slots, mut steps)
+                if let Some(_) = view res {
+                    return take res
+                }
+                cur_pc = b
+            },
+            OpChar(want, ic) => {
+                if cur_pos >= n {
+                    return None
+                }
+                let (cp, w) = decode_utf8_at(hay, cur_pos)
+                let ok = if ic {
+                    re_ascii_lower_cp(cp) == re_ascii_lower_cp(want)
+                } else {
+                    cp == want
+                }
+                if !ok {
+                    return None
+                }
+                cur_pos += w
+                cur_pc += 1
+            },
+            OpDot(da) => {
+                if cur_pos >= n {
+                    return None
+                }
+                let (cp, w) = decode_utf8_at(hay, cur_pos)
+                if !da && cp == 10 {
+                    return None
+                }
+                cur_pos += w
+                cur_pc += 1
+            },
+            OpClass(cid, ic) => {
+                if cur_pos >= n {
+                    return None
+                }
+                let (cp, w) = decode_utf8_at(hay, cur_pos)
+                if !match_class(re.classes[cid], cp, ic) {
+                    return None
+                }
+                cur_pos += w
+                cur_pc += 1
+            },
+            OpAnchorStart(multi) => {
+                let ok = cur_pos == 0 || (multi && cur_pos > 0 && hay[cur_pos - 1] == b'\n')
+                if !ok {
+                    return None
+                }
+                cur_pc += 1
+            },
+            OpAnchorEnd(multi) => {
+                let ok = cur_pos == n || (multi && cur_pos < n && hay[cur_pos] == b'\n')
+                if !ok {
+                    return None
+                }
+                cur_pc += 1
+            },
+            OpWordBoundary(neg) => {
+                let prev_w = cur_pos > 0 && is_word_cp(int.widen(hay[cur_pos - 1]))
+                let next_w = cur_pos < n && is_word_cp(int.widen(hay[cur_pos]))
+                let is_b = prev_w != next_w
+                if (neg && is_b) || (!neg && !is_b) {
+                    return None
+                }
+                cur_pc += 1
+            },
+        }
+    }
+}
+
+pub fn regex_find_from(re: CompiledRegex, hay_str: String, start_byte: u64) -> Option[ReMatch] {
+    let hay = string.as_bytes(hay_str)
+    let n = list.len(hay)
+    let slot_count = (re.group_count + 1) * 2
+    let mut pos = start_byte
+    while pos <= n {
+        let mut slots: List[u64] = list.with_capacity(slot_count)
+        for _ in 0u64 .. slot_count {
+            list.push(mut slots, RE_NONE)
+        }
+        let mut steps = 0u64
+        if let Some(take found) = run_vm_at(re, hay, 0, pos, mut slots, mut steps) {
+            if !re.flags.ignore_empty || found[1] > found[0] {
+                return Some(ReMatch(slots: take found))
+            }
+        }
+        if pos >= n {
+            break
+        }
+        let (_, w) = decode_utf8_at(hay, pos)
+        pos += w
+    }
+    None
+}
+
+pub fn regex_find_all(re: CompiledRegex, hay_str: String) -> List[ReMatch] {
+    let mut out: List[ReMatch] = list.new()
+    let hay = string.as_bytes(hay_str)
+    let n = list.len(hay)
+    let mut pos = 0u64
+    loop {
+        match regex_find_from(re, hay_str, pos) {
+            Some(take m) => {
+                let m_start = m.slots[0]
+                let m_end = m.slots[1]
+                list.push(mut out, take m)
+                if !re.flags.global {
+                    break
+                }
+                if m_end > m_start {
+                    pos = m_end
+                } else if m_end < n {
+                    let (_, w) = decode_utf8_at(hay, m_end)
+                    pos = m_end + w
+                } else {
+                    break
+                }
+            },
+            None => break,
+        }
+    }
+    take out
+}
+
+pub fn byte_offset_to_char_index(s: String, byte_off: u64) -> u64 noalloc {
+    let b = string.as_bytes(s)
+    let n = list.len(b)
+    let limit = if byte_off < n {
+        byte_off
+    } else {
+        n
+    }
+    let mut chars = 0u64
+    let mut i = 0u64
+    while i < limit {
+        let (_, w) = decode_utf8_at(b, i)
+        i += w
+        chars += 1
+    }
+    chars
+}
+
+pub fn regex_match_to_value(re: CompiledRegex, hay_str: String, m: ReMatch) -> Value {
+    let s0 = m.slots[0]
+    let e0 = m.slots[1]
+    let off = byte_offset_to_char_index(hay_str, s0)
+    let end_c = byte_offset_to_char_index(hay_str, e0)
+    let matched = string.from(string.slice(hay_str, s0, e0))
+    let mut caps: List[Value] = list.new()
+    for g in 1u64 .. re.group_count + 1 {
+        let gs = m.slots[g * 2]
+        let ge = m.slots[g * 2 + 1]
+        let mut cap_obj = obj_empty()
+        if gs == RE_NONE || ge == RE_NONE {
+            obj_set(mut cap_obj, "offset", Num(-1.0))
+            obj_set(mut cap_obj, "length", Num(0.0))
+            obj_set(mut cap_obj, "string", Null)
+        } else {
+            let coff = byte_offset_to_char_index(hay_str, gs)
+            let cend = byte_offset_to_char_index(hay_str, ge)
+            obj_set(mut cap_obj, "offset", Num(float.from_int(coff)))
+            obj_set(mut cap_obj, "length", Num(float.from_int(cend - coff)))
+            obj_set(mut cap_obj, "string", Str(string.from(string.slice(hay_str, gs, ge))))
+        }
+        let gname_val = match view re.group_names[g - 1] {
+            Some(nm) => Str(clone(nm)),
+            None => Null,
+        }
+        obj_set(mut cap_obj, "name", take gname_val)
+        list.push(mut caps, Obj(take cap_obj))
+    }
+    let mut obj = obj_empty()
+    obj_set(mut obj, "offset", Num(float.from_int(off)))
+    obj_set(mut obj, "length", Num(float.from_int(end_c - off)))
+    obj_set(mut obj, "string", Str(take matched))
+    obj_set(mut obj, "captures", Arr(take caps))
+    Obj(take obj)
+}

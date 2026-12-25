@@ -1,0 +1,578 @@
+pub fn normalize_slice_bound(v: Value, len: i64, default_val: i64) -> Result[i64, EvalError] {
+    match v {
+        Null => Ok(default_val),
+        Num(x) => {
+            if float.is_nan(x) {
+                return Ok(default_val)
+            }
+            let mut idx = if float.lt(x, -9007199254740992.0) {
+                -9007199254740992i64
+            } else if float.gt(x, 9007199254740992.0) {
+                9007199254740992i64
+            } else {
+                match f64_to_i64(float.floor(x)) {
+                    Ok(i) => i,
+                    Error(_) => default_val,
+                }
+            }
+            if idx < 0 {
+                idx = len + idx
+            }
+            if idx < 0 {
+                idx = 0
+            }
+            if idx > len {
+                idx = len
+            }
+            Ok(idx)
+        },
+        _ => Error(runtime_err("Start and end indices of an array slice must be numbers")),
+    }
+}
+
+pub fn str_char_len(s: String) -> u64 noalloc {
+    let b = string.as_bytes(s)
+    let n = list.len(b)
+    let mut count = 0u64
+    let mut i = 0u64
+    while i < n {
+        let (_, w) = decode_utf8_at(b, i)
+        i += w
+        count += 1
+    }
+    count
+}
+
+pub fn str_slice_chars(s: String, start_c: u64, end_c: u64) -> String {
+    if start_c >= end_c {
+        return string.new()
+    }
+    let b = string.as_bytes(s)
+    let n = list.len(b)
+    let mut ci = 0u64
+    let mut i = 0u64
+    let mut byte_start = n
+    let mut byte_end = n
+    while i < n {
+        if ci == start_c {
+            byte_start = i
+        }
+        if ci == end_c {
+            byte_end = i
+            break
+        }
+        let (_, w) = decode_utf8_at(b, i)
+        i += w
+        ci += 1
+    }
+    if ci == start_c {
+        byte_start = i
+    }
+    if byte_start >= byte_end {
+        string.new()
+    } else {
+        string.from(string.slice(s, byte_start, byte_end))
+    }
+}
+
+pub fn val_index_field(base: Value, key: String) -> Result[Value, EvalError] {
+    match base {
+        Null => Ok(Null),
+        Obj(o) => match obj_get(o, key) {
+            Some(take v) => Ok(take v),
+            None => Ok(Null),
+        },
+        _ => Error(runtime_err(
+            "Cannot index \(val_type_name(base)) with string (\(val_preview(Str(clone(key)))))",
+        )),
+    }
+}
+
+pub fn val_index_dynamic(base: Value, idx: Value) -> Result[Value, EvalError] {
+    match (base, idx) {
+        (Null, Str(_)) => Ok(Null),
+        (Null, Num(_)) => Ok(Null),
+        (Obj(o), Str(k)) => match obj_get(o, k) {
+            Some(take v) => Ok(take v),
+            None => Ok(Null),
+        },
+        (Arr(xs), Num(x)) => {
+            if float.is_nan(x) || !float.is_finite(x) {
+                return Ok(Null)
+            }
+            let n: i64 = int.narrow(list.len(xs))
+            let mut i = match f64_to_i64(float.floor(x)) {
+                Ok(v) => v,
+                Error(_) => return Ok(Null),
+            }
+            if i < 0 {
+                i = n + i
+            }
+            if i < 0 || i >= n {
+                Ok(Null)
+            } else {
+                let ui: u64 = int.narrow(i)
+                Ok(val_clone(xs[ui]))
+            }
+        },
+        (Arr(xs), Arr(needle)) => Ok(Arr(find_subarray_indices(xs, needle))),
+        (Str(hay), Str(needle)) => Ok(Arr(find_substr_indices(hay, needle))),
+        (
+            a,
+            b
+        ) => Error(runtime_err(
+            "Cannot index \(val_type_name(a)) with \(val_type_name(b)) (\(val_preview(b)))",
+        )),
+    }
+}
+
+pub fn val_slice(base: Value, start_v: Value, end_v: Value) -> Result[Value, EvalError] {
+    match base {
+        Null => Ok(Null),
+        Arr(xs) => {
+            let n: i64 = int.narrow(list.len(xs))
+            let s = normalize_slice_bound(start_v, n, 0)?
+            let e = normalize_slice_bound(end_v, n, n)?
+            let mut out: List[Value] = list.new()
+            if s < e {
+                let su: u64 = int.narrow(s)
+                let eu: u64 = int.narrow(e)
+                for i in su .. eu {
+                    list.push(mut out, val_clone(xs[i]))
+                }
+            }
+            Ok(Arr(take out))
+        },
+        Str(str_v) => {
+            let n: i64 = int.narrow(str_char_len(str_v))
+            let s = normalize_slice_bound(start_v, n, 0)?
+            let e = normalize_slice_bound(end_v, n, n)?
+            if s >= e {
+                Ok(Str(string.new()))
+            } else {
+                Ok(Str(str_slice_chars(str_v, int.narrow(s), int.narrow(e))))
+            }
+        },
+        _ => Error(runtime_err("Cannot slice \(val_type_name(base))")),
+    }
+}
+
+pub fn getpath_val(root: Value, path: List[Value]) -> Result[Value, EvalError] {
+    let mut cur = val_clone(root)
+    for i in 0u64 .. list.len(path) {
+        let seg = view path[i]
+        match seg {
+            Str(k) => {
+                cur = val_index_field(cur, k)?
+            },
+            Num(x) => {
+                cur = val_index_dynamic(cur, Num(x))?
+            },
+            Obj(so) => {
+                let sv = match obj_get(so, "start") {
+                    Some(take v) => take v,
+                    None => Null,
+                }
+                let ev = match obj_get(so, "end") {
+                    Some(take v) => take v,
+                    None => Null,
+                }
+                cur = val_slice(cur, sv, ev)?
+            },
+            other => {
+                return Error(runtime_err(
+                    "Cannot index \(val_type_name(cur)) with \(val_type_name(other))",
+                ))
+            },
+        }
+    }
+    Ok(take cur)
+}
+
+fn setpath_rec(
+    root: Value,
+    path: List[Value],
+    idx: u64,
+    take new_val: Value,
+) -> Result[Value, EvalError] {
+    if idx >= list.len(path) {
+        return Ok(take new_val)
+    }
+    let seg = view path[idx]
+    match seg {
+        Str(k) => match root {
+            Null => {
+                let mut o = obj_empty()
+                let child = setpath_rec(Null, path, idx + 1, take new_val)?
+                obj_set(mut o, clone(k), take child)
+                Ok(Obj(take o))
+            },
+            Obj(o) => {
+                let mut out = obj_clone(o)
+                let existing = match obj_get(out, k) {
+                    Some(take v) => take v,
+                    None => Null,
+                }
+                let child = setpath_rec(existing, path, idx + 1, take new_val)?
+                obj_set(mut out, clone(k), take child)
+                Ok(Obj(take out))
+            },
+            _ => Error(runtime_err(
+                "Cannot index \(val_type_name(root)) with string (\(val_preview(Str(clone(k)))))",
+            )),
+        },
+        Num(x) => {
+            if float.is_nan(x) || !float.is_finite(x) {
+                return Error(runtime_err("Cannot set array element at non-finite index"))
+            }
+            let raw_i = match f64_to_i64(float.floor(x)) {
+                Ok(v) => v,
+                Error(_) => return Error(runtime_err("Array index out of range")),
+            }
+            match root {
+                Null => {
+                    if raw_i < 0 {
+                        return Error(runtime_err("Out of bounds negative array index"))
+                    }
+                    let ui: u64 = int.narrow(raw_i)
+                    if ui > 100000000 {
+                        return Error(runtime_err("Array index too large"))
+                    }
+                    let mut arr: List[Value] = list.with_capacity(ui + 1)
+                    for _ in 0u64 .. ui {
+                        list.push(mut arr, Null)
+                    }
+                    let child = setpath_rec(Null, path, idx + 1, take new_val)?
+                    list.push(mut arr, take child)
+                    Ok(Arr(take arr))
+                },
+                Arr(xs) => {
+                    let n: i64 = int.narrow(list.len(xs))
+                    let eff = if raw_i < 0 {
+                        n + raw_i
+                    } else {
+                        raw_i
+                    }
+                    if eff < 0 {
+                        return Error(runtime_err("Out of bounds negative array index"))
+                    }
+                    let ui: u64 = int.narrow(eff)
+                    if ui > 100000000 {
+                        return Error(runtime_err("Array index too large"))
+                    }
+                    let mut out: List[Value] = list.with_capacity(
+                        if ui + 1 > list.len(xs) {
+                            ui + 1
+                        } else {
+                            list.len(xs)
+                        },
+                    )
+                    for j in 0u64 .. list.len(xs) {
+                        list.push(mut out, val_clone(xs[j]))
+                    }
+                    while list.len(out) <= ui {
+                        list.push(mut out, Null)
+                    }
+                    let existing = val_clone(out[ui])
+                    let child = setpath_rec(existing, path, idx + 1, take new_val)?
+                    out[ui] = take child
+                    Ok(Arr(take out))
+                },
+                _ => Error(runtime_err("Cannot index \(val_type_name(root)) with number")),
+            }
+        },
+        Obj(so) => {
+            let sv = match obj_get(so, "start") {
+                Some(take v) => take v,
+                None => Null,
+            }
+            let ev = match obj_get(so, "end") {
+                Some(take v) => take v,
+                None => Null,
+            }
+            match root {
+                Null | Arr(_) => {
+                    let xs = match root {
+                        Arr(a) => val_clone_list(a),
+                        _ => list.new(),
+                    }
+                    let n: i64 = int.narrow(list.len(xs))
+                    let s = normalize_slice_bound(sv, n, 0)?
+                    let e = normalize_slice_bound(ev, n, n)?
+                    let su: u64 = int.narrow(s)
+                    let eu: u64 = if e < s {
+                        su
+                    } else {
+                        int.narrow(e)
+                    }
+                    let replacement = if idx + 1 < list.len(path) {
+                        let mut sub: List[Value] = list.new()
+                        for j in su .. eu {
+                            list.push(mut sub, val_clone(xs[j]))
+                        }
+                        setpath_rec(Arr(take sub), path, idx + 1, take new_val)?
+                    } else {
+                        take new_val
+                    }
+                    let Arr(take rep_items) = replacement else {
+                        return Error(runtime_err(
+                            "A slice of an array can only be assigned another array",
+                        ))
+                    }
+                    let mut out: List[
+                        Value,
+                    ] = list.with_capacity(list.len(xs) - (eu - su) + list.len(rep_items))
+                    for j in 0u64 .. su {
+                        list.push(mut out, val_clone(xs[j]))
+                    }
+                    for j in 0u64 .. list.len(rep_items) {
+                        list.push(mut out, val_clone(rep_items[j]))
+                    }
+                    for j in eu .. list.len(xs) {
+                        list.push(mut out, val_clone(xs[j]))
+                    }
+                    Ok(Arr(take out))
+                },
+                _ => Error(runtime_err("Cannot update slice of \(val_type_name(root))")),
+            }
+        },
+        other => Error(runtime_err(
+            "Cannot index \(val_type_name(root)) with \(val_type_name(other))",
+        )),
+    }
+}
+
+pub fn setpath_val(
+    root: Value,
+    path: List[Value],
+    take new_val: Value,
+) -> Result[Value, EvalError] {
+    setpath_rec(root, path, 0, take new_val)
+}
+
+fn delpath_one(root: Value, path: List[Value], idx: u64) -> Result[Value, EvalError] {
+    if idx >= list.len(path) {
+        return Ok(Null)
+    }
+    let is_last = idx + 1 == list.len(path)
+    let seg = view path[idx]
+    match seg {
+        Str(k) => match root {
+            Null => Ok(Null),
+            Obj(o) => {
+                let mut out = obj_clone(o)
+                if is_last {
+                    obj_delete(mut out, k)
+                } else if let Some(pos) = obj_find(out, k) {
+                    let updated = delpath_one(val_clone(out.entries[pos].val), path, idx + 1)?
+                    out.entries[pos].val = take updated
+                }
+                Ok(Obj(take out))
+            },
+            _ => Error(runtime_err("Cannot delete string field from \(val_type_name(root))")),
+        },
+        Num(x) => {
+            if float.is_nan(x) || !float.is_finite(x) {
+                return Ok(val_clone(root))
+            }
+            let raw_i = match f64_to_i64(float.floor(x)) {
+                Ok(v) => v,
+                Error(_) => return Ok(val_clone(root)),
+            }
+            match root {
+                Null => Ok(Null),
+                Arr(xs) => {
+                    let n: i64 = int.narrow(list.len(xs))
+                    let eff = if raw_i < 0 {
+                        n + raw_i
+                    } else {
+                        raw_i
+                    }
+                    if eff < 0 || eff >= n {
+                        return Ok(Arr(val_clone_list(xs)))
+                    }
+                    let ui: u64 = int.narrow(eff)
+                    let mut out = val_clone_list(xs)
+                    if is_last {
+                        let _ = list.remove(mut out, ui)
+                    } else {
+                        let updated = delpath_one(val_clone(out[ui]), path, idx + 1)?
+                        out[ui] = take updated
+                    }
+                    Ok(Arr(take out))
+                },
+                _ => Error(runtime_err("Cannot delete numeric index from \(val_type_name(root))")),
+            }
+        },
+        Obj(so) => {
+            let sv = match obj_get(so, "start") {
+                Some(take v) => take v,
+                None => Null,
+            }
+            let ev = match obj_get(so, "end") {
+                Some(take v) => take v,
+                None => Null,
+            }
+            match root {
+                Null => Ok(Null),
+                Arr(xs) => {
+                    let n: i64 = int.narrow(list.len(xs))
+                    let s = normalize_slice_bound(sv, n, 0)?
+                    let e = normalize_slice_bound(ev, n, n)?
+                    let su: u64 = int.narrow(s)
+                    let eu: u64 = if e < s {
+                        su
+                    } else {
+                        int.narrow(e)
+                    }
+                    let mut out: List[Value] = list.new()
+                    for j in 0u64 .. su {
+                        list.push(mut out, val_clone(xs[j]))
+                    }
+                    for j in eu .. list.len(xs) {
+                        list.push(mut out, val_clone(xs[j]))
+                    }
+                    Ok(Arr(take out))
+                },
+                _ => Error(runtime_err("Cannot delete slice from \(val_type_name(root))")),
+            }
+        },
+        _ => Error(runtime_err("Invalid path segment in delpaths")),
+    }
+}
+
+pub fn val_clone_list(xs: List[Value]) -> List[Value] {
+    let n = list.len(xs)
+    let mut out: List[Value] = list.with_capacity(n)
+    for i in 0u64 .. n {
+        list.push(mut out, val_clone(xs[i]))
+    }
+    take out
+}
+
+fn normalize_path_against(root: Value, path: List[Value]) -> List[Value] {
+    let mut out: List[Value] = list.with_capacity(list.len(path))
+    let mut cur = val_clone(root)
+    for i in 0u64 .. list.len(path) {
+        let seg = view path[i]
+        match (view cur, seg) {
+            (Arr(xs), Num(x)) => {
+                if float.is_nan(x) || !float.is_finite(x) {
+                    list.push(mut out, Num(x))
+                    cur = Null
+                } else {
+                    let n: i64 = int.narrow(list.len(xs))
+                    let raw_i = match f64_to_i64(float.floor(x)) {
+                        Ok(v) => v,
+                        Error(_) => -1i64,
+                    }
+                    let eff = if raw_i < 0 {
+                        n + raw_i
+                    } else {
+                        raw_i
+                    }
+                    list.push(mut out, Num(float.from_int(eff)))
+                    if eff >= 0 && eff < n {
+                        cur = val_clone(xs[int.narrow(eff)])
+                    } else {
+                        cur = Null
+                    }
+                }
+            },
+            (Obj(o), Str(k)) => {
+                list.push(mut out, Str(clone(k)))
+                cur = match obj_get(o, k) {
+                    Some(take v) => take v,
+                    None => Null,
+                }
+            },
+            _ => {
+                list.push(mut out, val_clone(path[i]))
+                cur = Null
+            },
+        }
+    }
+    take out
+}
+
+pub fn delpaths_val(root: Value, paths: List[Value]) -> Result[Value, EvalError] {
+    let mut norm_paths: List[List[Value]] = list.new()
+    for i in 0u64 .. list.len(paths) {
+        let Arr(p) = view paths[i] else {
+            return Error(runtime_err("Path must be specified as an array"))
+        }
+        list.push(mut norm_paths, normalize_path_against(root, p))
+    }
+    // Sort descending so higher array indices and deeper paths are deleted first
+    list.sort(
+        mut norm_paths,
+        scoped fn(a: List[Value], b: List[Value]) -> Order {
+            let c = val_cmp(Arr(val_clone_list(b)), Arr(val_clone_list(a)))
+            c
+        },
+    )
+    let mut cur = val_clone(root)
+    for i in 0u64 .. list.len(norm_paths) {
+        if i > 0
+            && val_eq(Arr(val_clone_list(norm_paths[i])), Arr(val_clone_list(norm_paths[i - 1]))) {
+            continue
+        }
+        if list.len(norm_paths[i]) == 0 {
+            cur = Null
+        } else {
+            cur = delpath_one(cur, norm_paths[i], 0)?
+        }
+    }
+    Ok(take cur)
+}
+
+pub fn find_substr_indices(hay: String, needle: String) -> List[Value] {
+    let mut out: List[Value] = list.new()
+    let hb = string.as_bytes(hay)
+    let nb = string.as_bytes(needle)
+    let hl = list.len(hb)
+    let nl = list.len(nb)
+    if nl == 0 || nl > hl {
+        return take out
+    }
+    let mut byte_i = 0u64
+    let mut char_i = 0u64
+    while byte_i + nl <= hl {
+        let mut matched = true
+        for j in 0u64 .. nl {
+            if hb[byte_i + j] != nb[j] {
+                matched = false
+                break
+            }
+        }
+        if matched {
+            list.push(mut out, Num(float.from_int(char_i)))
+        }
+        let (_, w) = decode_utf8_at(hb, byte_i)
+        byte_i += w
+        char_i += 1
+    }
+    take out
+}
+
+pub fn find_subarray_indices(hay: List[Value], needle: List[Value]) -> List[Value] {
+    let mut out: List[Value] = list.new()
+    let hl = list.len(hay)
+    let nl = list.len(needle)
+    if nl == 0 || nl > hl {
+        return take out
+    }
+    for i in 0u64 .. hl - nl + 1 {
+        let mut matched = true
+        for j in 0u64 .. nl {
+            if !val_eq(hay[i + j], needle[j]) {
+                matched = false
+                break
+            }
+        }
+        if matched {
+            list.push(mut out, Num(float.from_int(i)))
+        }
+    }
+    take out
+}

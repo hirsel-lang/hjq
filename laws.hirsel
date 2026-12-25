@@ -1,0 +1,131 @@
+fn run_ok(filter: String, json_in: String) -> List[String] {
+    match eval_json(filter, json_in) {
+        Ok(take xs) => take xs,
+        Error(take msg) => fail("unexpected error for '\(filter)': \(msg)"),
+    }
+}
+
+fn expect_eq(filter: String, json_in: String, want: List[String]) {
+    let got = run_ok(filter, json_in)
+    if list.len(got) != list.len(want) {
+        fail(
+            "filter '\(filter)' on \(json_in): count mismatch got \(list.len(got)) want \(list.len(want))",
+        )
+    }
+    for i in 0u64 .. list.len(want) {
+        if got[i] != want[i] {
+            fail("filter '\(filter)' output[\(i)]: got '\(got[i])' want '\(want[i])'")
+        }
+    }
+}
+
+fn expect_compile_err(filter: String) {
+    if let Ok(_) = compile(filter) {
+        fail("expected compile error for '\(filter)'")
+    }
+}
+
+fn expect_runtime_err(filter: String, json_in: String) {
+    let Ok(prog) = compile(filter) else {
+        fail("expected '\(filter)' to compile")
+    }
+    let Ok(val) = parse_json(json_in) else {
+        fail("invalid test JSON")
+    }
+    if let Ok(_) = eval(prog, val) {
+        fail("expected runtime error for '\(filter)'")
+    }
+}
+
+@test
+fn literals_paths_and_streams() {
+    expect_eq("true", "null", ["true"])
+    expect_eq("false", "null", ["false"])
+    expect_eq("null", "42", ["null"])
+    expect_eq("-1", "null", ["-1"])
+    expect_eq("{x:-1},{x:-.},{x:-.|abs}", "1", ["{\"x\":-1}", "{\"x\":-1}", "{\"x\":1}"])
+    expect_eq(".foo.bar", "{\"foo\":{\"bar\":42},\"bar\":9}", ["42"])
+    expect_eq(".[\"foo\"].bar", "{\"foo\":{\"bar\":42}}", ["42"])
+    expect_eq(".[-1]", "[10,20,30]", ["30"])
+    expect_eq(".[1:3]", "[10,20,30,40]", ["[20,30]"])
+    expect_eq(".[] | . * 2", "[1,2,3]", ["2", "4", "6"])
+    expect_eq("select(.id > 5) | .id", "{\"id\":7}", ["7"])
+    expect_eq("select(.id > 5) | .id", "{\"id\":3}", [])
+    expect_eq("(.a // .b // \"none\")", "{\"b\":9}", ["9"])
+}
+
+@test
+fn objects_interpolation_and_formats() {
+    expect_eq(
+        "{a,b,(.d):.a,e:.b}",
+        "{\"a\":1,\"b\":2,\"c\":3,\"d\":\"c\"}",
+        ["{\"a\":1,\"b\":2,\"c\":1,\"e\":2}"],
+    )
+    expect_eq("\"inter\\(\"pol\" + \"ation\")\"", "null", ["\"interpolation\""])
+    expect_eq("@html \"<b>\\(.)</b>\"", "\"<script>\"", ["\"<b>&lt;script&gt;</b>\""])
+    expect_eq("@base64 | ., @base64d", "\"hello\"", ["\"aGVsbG8=\"", "\"hello\""])
+    expect_eq("@uri | ., @urid", "\"a b&c\"", ["\"a%20b%26c\"", "\"a b&c\""])
+    expect_eq("[@csv, @tsv]", "[1,\"a\\\"b\"]", ["[\"1,\\\"a\\\"\\\"b\\\"\",\"1\\ta\\\"b\"]"])
+    expect_eq("@sh", "\"a'b\"", ["\"'a'\\\\''b'\""])
+}
+
+@test
+fn variables_destructuring_and_control() {
+    expect_eq("1 as $x | 2 as $y | $x + $y", "null", ["3"])
+    expect_eq(". as [$a, $b] | $a * 10 + $b", "[3, 4]", ["34"])
+    expect_eq(". as {a: $x, b: $y} | $x + $y", "{\"a\":5,\"b\":7}", ["12"])
+    expect_eq("reduce range(1;6) as $x (0; . + $x)", "null", ["15"])
+    expect_eq(
+        "[foreach range(4) as $x (0; . + $x; [., $x])]",
+        "null",
+        ["[[0,0],[1,1],[3,2],[6,3]]"],
+    )
+    expect_eq(
+        "[label $out | range(10) | if . == 3 then break $out else . end]",
+        "null",
+        ["[0,1,2]"],
+    )
+    expect_eq("first(range(1000000))", "null", ["0"])
+    expect_eq("isempty(1, error(\"boom\"))", "null", ["false"])
+    expect_eq("try error(\"oops\") catch .", "null", ["\"oops\""])
+    expect_eq("error(0) ?// 1", "null", ["1"])
+}
+
+@test
+fn defs_closures_and_recursion() {
+    expect_eq("def fact: if . <= 1 then 1 else . * ((. - 1) | fact) end; fact", "6", ["720"])
+    expect_eq("def mymap(f): [.[] | f]; 10 as $k | mymap(. + $k)", "[1,2,3]", ["[11,12,13]"])
+    expect_eq("def addv($x): . + $x; addv(1, 2)", "10", ["11", "12"])
+    expect_eq("def f: 1; def f(x): x + 1; [f, f(5)]", "null", ["[1,6]"])
+}
+
+@test
+fn paths_assignments_and_builtins() {
+    expect_eq(".a.b = 9", "{\"a\":{\"b\":1,\"c\":2}}", ["{\"a\":{\"b\":9,\"c\":2}}"])
+    expect_eq(".[] |= . * 2", "[1,2,3]", ["[2,4,6]"])
+    expect_eq("(.[] | select(. % 2 == 0)) |= empty", "[1,2,3,4,5]", ["[1,3,5]"])
+    expect_eq("del(.[1, -1])", "[10,20,30,40]", ["[10,30]"])
+    expect_eq("[path(..)]", "{\"a\":[1,2]}", ["[[],[\"a\"],[\"a\",0],[\"a\",1]]"])
+    expect_eq("sort | unique | reverse", "[3,1,2,1,3]", ["[3,2,1]"])
+    expect_eq("group_by(.k) | map(length)", "[{\"k\":1},{\"k\":2},{\"k\":1}]", ["[2,1]"])
+    expect_eq("to_entries | from_entries", "{\"b\":2,\"a\":1}", ["{\"b\":2,\"a\":1}"])
+    expect_eq("split(\",\") | sort | join(\"-\")", "\"pear,apple,fig\"", ["\"apple-fig-pear\""])
+    expect_eq("test(\"^foo[0-9]+$\")", "\"foo42\"", ["true"])
+    expect_eq("sub(\"o+\"; \"X\")", "\"foooobar\"", ["\"fXbar\""])
+    expect_eq("gsub(\"[0-9]+\"; \"#\")", "\"a1b22c333\"", ["\"a#b#c#\""])
+    expect_eq("gmtime | mktime", "1700000000", ["1700000000"])
+}
+
+@test
+fn errors_and_compile_checks() {
+    expect_compile_err("{")
+    expect_compile_err("}")
+    expect_compile_err("{(0):1}")
+    expect_compile_err("{1+2:3}")
+    expect_compile_err("import \"foo\" as bar; .")
+    expect_compile_err("unknown_fn_xyz")
+    expect_runtime_err("1 / 0", "null")
+    expect_runtime_err("1 % 0", "null")
+    expect_runtime_err(".a", "42")
+    expect_runtime_err("error(\"bad\")", "null")
+}

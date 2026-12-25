@@ -1,0 +1,644 @@
+pub type ObjEntry {
+    key: String,
+    val: Value,
+}
+
+pub type ObjData {
+    entries: List[ObjEntry],
+    index: Option[Map[String, u64]],
+}
+
+pub type Value = Null | Bool(bool) | Num(f64) | Str(String) | Arr(List[Value]) | Obj(ObjData)
+
+const OBJ_INDEX_THRESHOLD: u64 = 24
+
+pub fn obj_empty() -> ObjData {
+    ObjData(entries: list.new(), index: None)
+}
+
+pub fn obj_with_capacity(cap: u64) -> ObjData {
+    let entries: List[ObjEntry] = list.with_capacity(cap)
+    if cap > OBJ_INDEX_THRESHOLD {
+        ObjData(entries: take entries, index: Some(map.new()))
+    } else {
+        ObjData(entries: take entries, index: None)
+    }
+}
+
+pub fn obj_promote(mut o: ObjData) {
+    if let None = view o.index {
+        let mut idx: Map[String, u64] = map.new()
+        let n = list.len(o.entries)
+        for i in 0u64 .. n {
+            map.insert(mut idx, clone(o.entries[i].key), i)
+        }
+        o.index = Some(take idx)
+    }
+}
+
+pub fn obj_find(o: ObjData, key: String) -> Option[u64] {
+    match view o.index {
+        Some(idx) => match map.get(idx, key) {
+            Some(v) => Some(v),
+            None => None,
+        },
+        None => {
+            let n = list.len(o.entries)
+            for i in 0u64 .. n {
+                if o.entries[i].key == key {
+                    return Some(i)
+                }
+            }
+            None
+        },
+    }
+}
+
+pub fn obj_get(o: ObjData, key: String) -> Option[Value] {
+    match obj_find(o, key) {
+        Some(i) => Some(val_clone(o.entries[i].val)),
+        None => None,
+    }
+}
+
+pub fn obj_has(o: ObjData, key: String) -> bool {
+    match obj_find(o, key) {
+        Some(_) => true,
+        None => false,
+    }
+}
+
+pub fn obj_set(mut o: ObjData, take key: String, take val: Value) {
+    match obj_find(o, key) {
+        Some(i) => {
+            o.entries[i].val = take val
+        },
+        None => {
+            let pos = list.len(o.entries)
+            if pos >= OBJ_INDEX_THRESHOLD {
+                obj_promote(mut o)
+            }
+            if let Some(take idx) = replace(mut o.index, None) {
+                let mut idx_m = take idx
+                map.insert(mut idx_m, clone(key), pos)
+                o.index = Some(take idx_m)
+            }
+            list.push(mut o.entries, ObjEntry(key: take key, val: take val))
+        },
+    }
+}
+
+pub fn obj_delete(mut o: ObjData, key: String) {
+    let Some(pos) = obj_find(o, key) else {
+        return
+    }
+    let _ = list.remove(mut o.entries, pos)
+    if let Some(_) = view o.index {
+        o.index = None
+        if list.len(o.entries) > OBJ_INDEX_THRESHOLD {
+            obj_promote(mut o)
+        }
+    }
+}
+
+pub fn obj_clone(o: ObjData) -> ObjData {
+    let n = list.len(o.entries)
+    let mut entries: List[ObjEntry] = list.with_capacity(n)
+    for i in 0u64 .. n {
+        list.push(
+            mut entries,
+            ObjEntry(key: clone(o.entries[i].key), val: val_clone(o.entries[i].val)),
+        )
+    }
+    if n > OBJ_INDEX_THRESHOLD {
+        let mut out = ObjData(entries: take entries, index: None)
+        obj_promote(mut out)
+        take out
+    } else {
+        ObjData(entries: take entries, index: None)
+    }
+}
+
+pub fn val_clone(v: Value) -> Value {
+    match v {
+        Null => Null,
+        Bool(b) => Bool(b),
+        Num(n) => Num(n),
+        Str(s) => Str(clone(s)),
+        Arr(xs) => {
+            let n = list.len(xs)
+            let mut out: List[Value] = list.with_capacity(n)
+            for i in 0u64 .. n {
+                list.push(mut out, val_clone(xs[i]))
+            }
+            Arr(take out)
+        },
+        Obj(o) => Obj(obj_clone(o)),
+    }
+}
+
+pub fn val_truthy(v: Value) -> bool noalloc {
+    match v {
+        Null => false,
+        Bool(b) => b,
+        _ => true,
+    }
+}
+
+pub fn val_type_name(v: Value) -> String noalloc {
+    match v {
+        Null => "null",
+        Bool(_) => "boolean",
+        Num(_) => "number",
+        Str(_) => "string",
+        Arr(_) => "array",
+        Obj(_) => "object",
+    }
+}
+
+pub fn type_rank(v: Value) -> u8 noalloc {
+    match v {
+        Null => 0,
+        Bool(false) => 1,
+        Bool(true) => 2,
+        Num(_) => 3,
+        Str(_) => 4,
+        Arr(_) => 5,
+        Obj(_) => 6,
+    }
+}
+
+pub fn is_nan_f64(x: f64) -> bool noalloc {
+    float.is_nan(x)
+}
+
+pub fn f64_nan() -> f64 noalloc {
+    float.from_bits64(0x7ff8000000000000u64)
+}
+
+pub fn f64_inf() -> f64 noalloc {
+    float.from_bits64(0x7ff0000000000000u64)
+}
+
+pub fn f64_neg_inf() -> f64 noalloc {
+    float.from_bits64(0xfff0000000000000u64)
+}
+
+pub fn f64_is_neg_zero(x: f64) -> bool noalloc {
+    float.to_bits64(x) == 0x8000000000000000u64
+}
+
+pub fn val_eq(a: Value, b: Value) -> bool {
+    match (a, b) {
+        (Null, Null) => true,
+        (Bool(x), Bool(y)) => x == y,
+        (Num(x), Num(y)) => {
+            if float.is_nan(x) || float.is_nan(y) {
+                false
+            } else {
+                float.eq(x, y)
+            }
+        },
+        (Str(x), Str(y)) => x == y,
+        (Arr(xs), Arr(ys)) => {
+            let n = list.len(xs)
+            if n != list.len(ys) {
+                return false
+            }
+            for i in 0u64 .. n {
+                if !val_eq(xs[i], ys[i]) {
+                    return false
+                }
+            }
+            true
+        },
+        (Obj(ox), Obj(oy)) => {
+            let n = list.len(ox.entries)
+            if n != list.len(oy.entries) {
+                return false
+            }
+            for i in 0u64 .. n {
+                match obj_find(oy, ox.entries[i].key) {
+                    Some(j) => {
+                        if !val_eq(ox.entries[i].val, oy.entries[j].val) {
+                            return false
+                        }
+                    },
+                    None => return false,
+                }
+            }
+            true
+        },
+        _ => false,
+    }
+}
+
+pub fn obj_sorted_indices(o: ObjData) -> List[u64] {
+    let n = list.len(o.entries)
+    let mut idxs: List[u64] = list.with_capacity(n)
+    for i in 0u64 .. n {
+        list.push(mut idxs, i)
+    }
+    list.sort(
+        mut idxs,
+        scoped fn(ai: u64, bi: u64) -> Order {
+            list.compare_bytes(
+                string.as_bytes(o.entries[ai].key),
+                string.as_bytes(o.entries[bi].key),
+            )
+        },
+    )
+    take idxs
+}
+
+pub fn val_cmp(a: Value, b: Value) -> Order {
+    let ra = type_rank(a)
+    let rb = type_rank(b)
+    if ra != rb {
+        return order.cmp(ra, rb)
+    }
+    match (a, b) {
+        (Null, Null) => Equal,
+        (Bool(_), Bool(_)) => Equal,
+        (Num(x), Num(y)) => {
+            let nx = float.is_nan(x)
+            let ny = float.is_nan(y)
+            if nx && ny {
+                Equal
+            } else if nx {
+                Less
+            } else if ny {
+                Greater
+            } else if float.lt(x, y) {
+                Less
+            } else if float.gt(x, y) {
+                Greater
+            } else {
+                Equal
+            }
+        },
+        (Str(x), Str(y)) => list.compare_bytes(string.as_bytes(x), string.as_bytes(y)),
+        (Arr(xs), Arr(ys)) => {
+            let nx = list.len(xs)
+            let ny = list.len(ys)
+            let m = if nx < ny {
+                nx
+            } else {
+                ny
+            }
+            for i in 0u64 .. m {
+                let c = val_cmp(xs[i], ys[i])
+                if c != Equal {
+                    return c
+                }
+            }
+            order.cmp(nx, ny)
+        },
+        (Obj(ox), Obj(oy)) => {
+            let kx = obj_sorted_indices(ox)
+            let ky = obj_sorted_indices(oy)
+            let nx = list.len(kx)
+            let ny = list.len(ky)
+            let m = if nx < ny {
+                nx
+            } else {
+                ny
+            }
+            for i in 0u64 .. m {
+                let c = list.compare_bytes(
+                    string.as_bytes(ox.entries[kx[i]].key),
+                    string.as_bytes(oy.entries[ky[i]].key),
+                )
+                if c != Equal {
+                    return c
+                }
+            }
+            if nx != ny {
+                return order.cmp(nx, ny)
+            }
+            for i in 0u64 .. nx {
+                let c = val_cmp(ox.entries[kx[i]].val, oy.entries[ky[i]].val)
+                if c != Equal {
+                    return c
+                }
+            }
+            Equal
+        },
+        _ => Equal,
+    }
+}
+
+pub fn val_contains(a: Value, b: Value) -> Result[bool, String] {
+    match (a, b) {
+        (Null, Null) => Ok(true),
+        (Bool(x), Bool(y)) => Ok(x == y),
+        (Num(x), Num(y)) => {
+            if float.is_nan(x) || float.is_nan(y) {
+                Ok(false)
+            } else {
+                Ok(float.eq(x, y))
+            }
+        },
+        (Str(x), Str(y)) => Ok(string.contains(x, y)),
+        (Arr(xs), Arr(ys)) => {
+            let ny = list.len(ys)
+            let nx = list.len(xs)
+            for j in 0u64 .. ny {
+                let mut found = false
+                for i in 0u64 .. nx {
+                    if val_type_name(xs[i]) == val_type_name(ys[j]) {
+                        if val_contains(xs[i], ys[j])? {
+                            found = true
+                            break
+                        }
+                    }
+                }
+                if !found {
+                    return Ok(false)
+                }
+            }
+            Ok(true)
+        },
+        (Obj(ox), Obj(oy)) => {
+            let ny = list.len(oy.entries)
+            for j in 0u64 .. ny {
+                match obj_find(ox, oy.entries[j].key) {
+                    Some(i) => {
+                        if !val_contains(ox.entries[i].val, oy.entries[j].val)? {
+                            return Ok(false)
+                        }
+                    },
+                    None => return Ok(false),
+                }
+            }
+            Ok(true)
+        },
+        _ => Error(
+            "\(val_type_name(a)) (\(val_preview(a))) and \(val_type_name(b)) (\(val_preview(b))) cannot have their containment checked",
+        ),
+    }
+}
+
+pub fn val_preview(v: Value) -> String {
+    let s = format_compact(v)
+    if string.byte_len(s) > 40 {
+        let end = string.floor_boundary(s, 37)
+        let mut out = string.from(string.slice(s, 0, end))
+        string.push(mut out, "...")
+        take out
+    } else {
+        take s
+    }
+}
+
+pub fn obj_merge_shallow(a: ObjData, b: ObjData) -> ObjData {
+    let mut out = obj_clone(a)
+    let n = list.len(b.entries)
+    for i in 0u64 .. n {
+        obj_set(mut out, clone(b.entries[i].key), val_clone(b.entries[i].val))
+    }
+    take out
+}
+
+pub fn obj_merge_recursive(a: ObjData, b: ObjData) -> ObjData {
+    let mut out = obj_clone(a)
+    let n = list.len(b.entries)
+    for i in 0u64 .. n {
+        let k = b.entries[i].key
+        let bv = b.entries[i].val
+        match obj_find(out, k) {
+            Some(pos) => {
+                let merged = match (view out.entries[pos].val, view bv) {
+                    (Obj(oa), Obj(ob)) => Obj(obj_merge_recursive(oa, ob)),
+                    (_, v) => val_clone(v),
+                }
+                out.entries[pos].val = take merged
+            },
+            None => obj_set(mut out, clone(k), val_clone(bv)),
+        }
+    }
+    take out
+}
+
+pub fn val_add(a: Value, b: Value) -> Result[Value, String] {
+    match (a, b) {
+        (Null, x) => Ok(val_clone(x)),
+        (x, Null) => Ok(val_clone(x)),
+        (Num(x), Num(y)) => Ok(Num(x + y)),
+        (Str(x), Str(y)) => {
+            let mut out = string.with_capacity(string.byte_len(x) + string.byte_len(y))
+            string.push(mut out, x)
+            string.push(mut out, y)
+            Ok(Str(take out))
+        },
+        (Arr(xs), Arr(ys)) => {
+            let mut out: List[Value] = list.with_capacity(list.len(xs) + list.len(ys))
+            for i in 0u64 .. list.len(xs) {
+                list.push(mut out, val_clone(xs[i]))
+            }
+            for i in 0u64 .. list.len(ys) {
+                list.push(mut out, val_clone(ys[i]))
+            }
+            Ok(Arr(take out))
+        },
+        (Obj(ox), Obj(oy)) => Ok(Obj(obj_merge_shallow(ox, oy))),
+        _ => Error(
+            "\(val_type_name(a)) (\(val_preview(a))) and \(val_type_name(b)) (\(val_preview(b))) cannot be added",
+        ),
+    }
+}
+
+pub fn val_sub(a: Value, b: Value) -> Result[Value, String] {
+    match (a, b) {
+        (Num(x), Num(y)) => Ok(Num(x - y)),
+        (Arr(xs), Arr(ys)) => {
+            let mut out: List[Value] = list.new()
+            for i in 0u64 .. list.len(xs) {
+                let mut drop = false
+                for j in 0u64 .. list.len(ys) {
+                    if val_eq(xs[i], ys[j]) {
+                        drop = true
+                        break
+                    }
+                }
+                if !drop {
+                    list.push(mut out, val_clone(xs[i]))
+                }
+            }
+            Ok(Arr(take out))
+        },
+        _ => Error(
+            "\(val_type_name(a)) (\(val_preview(a))) and \(val_type_name(b)) (\(val_preview(b))) cannot be subtracted",
+        ),
+    }
+}
+
+fn repeat_str(s: String, n: f64) -> Value {
+    if float.is_nan(n) || float.le(n, 0.0) {
+        if float.is_nan(n) || float.lt(n, 0.0) {
+            return Null
+        }
+        return Str(string.new())
+    }
+    if !float.is_finite(n) {
+        return Str(string.new())
+    }
+    let count: u64 = match f64_to_u64(float.floor(n)) {
+        Ok(c) => c,
+        Error(_) => return Null,
+    }
+    if count == 0 {
+        return Str(string.new())
+    }
+    let blen = string.byte_len(s)
+    if blen == 0 {
+        return Str(string.new())
+    }
+    let mut out = string.with_capacity(blen * count)
+    for _ in 0u64 .. count {
+        string.push(mut out, s)
+    }
+    Str(take out)
+}
+
+pub fn val_mul(a: Value, b: Value) -> Result[Value, String] {
+    match (a, b) {
+        (Num(x), Num(y)) => Ok(Num(x * y)),
+        (Str(s), Num(n)) => Ok(repeat_str(s, n)),
+        (Num(n), Str(s)) => Ok(repeat_str(s, n)),
+        (Obj(ox), Obj(oy)) => Ok(Obj(obj_merge_recursive(ox, oy))),
+        _ => Error(
+            "\(val_type_name(a)) (\(val_preview(a))) and \(val_type_name(b)) (\(val_preview(b))) cannot be multiplied",
+        ),
+    }
+}
+
+pub fn split_string(s: String, sep: String) -> List[Value] {
+    let mut out: List[Value] = list.new()
+    let sb = string.as_bytes(s)
+    let sep_b = string.as_bytes(sep)
+    let slen = list.len(sb)
+    let seplen = list.len(sep_b)
+    if seplen == 0 {
+        let mut i = 0u64
+        while i < slen {
+            let b0 = sb[i]
+            let w: u64 = if b0 < 0x80 {
+                1
+            } else if b0 < 0xE0 {
+                2
+            } else if b0 < 0xF0 {
+                3
+            } else {
+                4
+            }
+            let end = if i + w <= slen {
+                i + w
+            } else {
+                slen
+            }
+            list.push(mut out, Str(string.from(string.slice(s, i, end))))
+            i = end
+        }
+        return take out
+    }
+    if slen == 0 {
+        return take out
+    }
+    let mut start = 0u64
+    loop {
+        match list.find_bytes(sb, start, sep_b) {
+            Some(hit) => {
+                list.push(mut out, Str(string.from(string.slice(s, start, hit))))
+                start = hit + seplen
+            },
+            None => {
+                list.push(mut out, Str(string.from(string.slice(s, start, slen))))
+                break
+            },
+        }
+    }
+    take out
+}
+
+pub fn val_div(a: Value, b: Value) -> Result[Value, String] {
+    match (a, b) {
+        (Num(x), Num(y)) => {
+            if float.eq(y, 0.0) {
+                Error(
+                    "\(val_type_name(a)) (\(val_preview(a))) and \(val_type_name(b)) (\(val_preview(b))) cannot be divided because the divisor is zero",
+                )
+            } else {
+                Ok(Num(x / y))
+            }
+        },
+        (Str(s), Str(sep)) => {
+            if string.byte_len(s) == 0 && string.byte_len(sep) > 0 {
+                Ok(Arr(list.new()))
+            } else {
+                Ok(Arr(split_string(s, sep)))
+            }
+        },
+        _ => Error(
+            "\(val_type_name(a)) (\(val_preview(a))) and \(val_type_name(b)) (\(val_preview(b))) cannot be divided",
+        ),
+    }
+}
+
+pub fn val_mod(a: Value, b: Value) -> Result[Value, String] {
+    match (a, b) {
+        (Num(x), Num(y)) => {
+            if float.is_nan(x) || float.is_nan(y) {
+                return Ok(Num(f64_nan()))
+            }
+            if float.eq(y, 0.0) {
+                return Error(
+                    "\(val_type_name(a)) (\(val_preview(a))) and \(val_type_name(b)) (\(val_preview(b))) cannot be divided (remainder) because the divisor is zero",
+                )
+            }
+            let xi = clamp_to_i64(x)
+            let yi = clamp_to_i64(y)
+            if yi == 0 {
+                return Error(
+                    "\(val_type_name(a)) (\(val_preview(a))) and \(val_type_name(b)) (\(val_preview(b))) cannot be divided (remainder) because the divisor is zero",
+                )
+            }
+            if xi == -9223372036854775808i64 && yi == -1i64 {
+                return Ok(Num(0.0))
+            }
+            let r = xi % yi
+            Ok(Num(float.from_int(r)))
+        },
+        _ => Error(
+            "\(val_type_name(a)) (\(val_preview(a))) and \(val_type_name(b)) (\(val_preview(b))) cannot be divided (remainder)",
+        ),
+    }
+}
+
+pub fn f64_to_i64(x: f64) -> Result[i64, FloatError] noalloc {
+    float.to_int(x)
+}
+
+pub fn f64_to_u64(x: f64) -> Result[u64, FloatError] noalloc {
+    float.to_int(x)
+}
+
+pub fn clamp_to_i64(x: f64) -> i64 noalloc {
+    if float.ge(x, 9223372036854775808.0) {
+        9223372036854775807i64
+    } else if float.le(x, -9223372036854775808.0) {
+        -9223372036854775808i64
+    } else {
+        match f64_to_i64(float.trunc(x)) {
+            Ok(v) => v,
+            Error(_) => 0i64,
+        }
+    }
+}
+
+pub fn val_neg(a: Value) -> Result[Value, String] {
+    match a {
+        Num(x) => Ok(Num(-x)),
+        _ => Error("\(val_type_name(a)) (\(val_preview(a))) cannot be negated"),
+    }
+}
