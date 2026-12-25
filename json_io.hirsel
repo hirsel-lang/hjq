@@ -479,7 +479,7 @@ fn parse_json_value_depth(raw: Bytes, mut at: u64, depth: u64) -> Result[Value, 
         at = skip_json_ws(raw, at)
         if at < n && raw[at] == b']' {
             at += 1
-            return Ok(Arr(take items))
+            return Ok(array(take items))
         }
         loop {
             let v = parse_json_value_depth(raw, mut at, depth + 1)?
@@ -497,7 +497,7 @@ fn parse_json_value_depth(raw: Bytes, mut at: u64, depth: u64) -> Result[Value, 
                 return Error("Expected ',' or ']' in JSON array")
             }
         }
-        Ok(Arr(take items))
+        Ok(array(take items))
     } else if c == b'{' {
         at += 1
         let mut obj = obj_empty()

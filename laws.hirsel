@@ -525,7 +525,7 @@ fn json_number_spellings_and_output_modes() {
     if format_value(v, opts) != "{\"a\":\"\\ud83d\\ude42\",\"z\":[\(numbers)]}" {
         fail("sorted ASCII output")
     }
-    let nested = Arr([Arr([Str("🙂")])])
+    let nested = array([array([Str("🙂")])])
     opts.compact = false
     opts.use_tab = true
     if format_value(nested, opts) != "[\n\t[\n\t\t\"\\ud83d\\ude42\"\n\t]\n]" {
@@ -559,4 +559,23 @@ fn deferred_stream_branches() {
     expect_eq("[first((1,2),error(\"late\"))]", "0", ["[1]"])
     expect_eq("[label $out | (1,(2,break $out),3),4]", "0", ["[1,2]"])
     expect_eq("[try (1,(error(\"bad\"),2),3) catch .]", "null", ["[1,\"bad\"]"])
+}
+
+@test
+fn shared_array_updates_are_isolated() {
+    expect_eq(
+        "[.,.] | .[0][1].k += [4] | del(.[1][0])",
+        "[0,{\"k\":[3]}]",
+        ["[[0,{\"k\":[3,4]}],[{\"k\":[3]}]]"],
+    )
+    expect_eq(
+        ". as $a | [.,.] | .[1][0:2] = [9] | [.[], $a, ($a + [4])]",
+        "[1,2,3]",
+        ["[[1,2,3],[9,3],[1,2,3],[1,2,3,4]]"],
+    )
+    expect_eq(
+        "reduce range(20) as $i ([1]; [.,.]) | [contains(.), contains([[2]]), first(.. | numbers)]",
+        "null",
+        ["[true,false,1]"],
+    )
 }

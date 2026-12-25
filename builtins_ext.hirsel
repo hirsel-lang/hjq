@@ -605,7 +605,7 @@ pub fn eval_builtin_ext(
             list.push(mut out, Num(float.from_int(cp)))
             i += w
         }
-        return emit(mut st, Arr(take out))
+        return emit(mut st, array(take out))
     }
     if name == "implode" && arity == 0 {
         let Arr(xs) = input else {
@@ -638,7 +638,7 @@ pub fn eval_builtin_ext(
             let Str(sep) = view seps[i] else {
                 return Error(runtime_err("split input and separator must be strings"))
             }
-            let fl = emit(mut st, Arr(split_string(s, sep)))?
+            let fl = emit(mut st, array(split_string(s, sep)))?
             if fl != FlowNext {
                 return Ok(fl)
             }
@@ -908,7 +908,7 @@ pub fn eval_builtin_ext(
         list.push(mut out, Num(s))
         list.push(mut out, Num(float.from_int(wd)))
         list.push(mut out, Num(float.from_int(yd)))
-        return emit(mut st, Arr(take out))
+        return emit(mut st, array(take out))
     }
     if name == "mktime" && arity == 0 {
         let Arr(xs) = input else {
@@ -1122,7 +1122,7 @@ pub fn eval_builtin_ext(
                                     list.push(mut caps, Str(string.from(string.slice(hay, gs, ge))))
                                 }
                             }
-                            Arr(take caps)
+                            array(take caps)
                         } else {
                             Str(string.from(string.slice(hay, m.slots[0], m.slots[1])))
                         }
@@ -1177,7 +1177,7 @@ pub fn eval_builtin_ext(
                     last = ms[mi].slots[1]
                 }
                 list.push(mut out, Str(string.from(string.slice(hay, last, string.byte_len(hay)))))
-                let fl = emit(mut st, Arr(take out))?
+                let fl = emit(mut st, array(take out))?
                 if fl != FlowNext {
                     return Ok(fl)
                 }

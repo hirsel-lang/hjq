@@ -1,14 +1,31 @@
-pub type ObjEntry {
+pub type ObjEntry: shareable {
     key: String,
     val: Value,
 }
 
-pub type ObjData {
+pub type ObjData: shareable {
     entries: List[ObjEntry],
     index: Option[Map[String, u64]],
 }
 
-pub type Value = Null | Bool(bool) | Num(f64) | Str(String) | Arr(List[Value]) | Obj(ObjData)
+pub type Value: shareable =
+    Null
+    | Bool(bool)
+    | Num(f64)
+    | Str(String)
+    | Arr(Rc[List[Value]])
+    | Obj(ObjData)
+
+pub fn array(take items: List[Value]) -> Value {
+    Arr(rc.new(take items))
+}
+
+fn array_owned(take items: Rc[List[Value]]) -> List[Value] {
+    match rc.try_unwrap(take items) {
+        Ok(take xs) => take xs,
+        Error(shared) => val_clone_list(shared),
+    }
+}
 
 const OBJ_INDEX_THRESHOLD: u64 = 24
 
@@ -125,14 +142,7 @@ pub fn val_clone(v: Value) -> Value {
         Bool(b) => Bool(b),
         Num(n) => Num(n),
         Str(s) => Str(clone(s)),
-        Arr(xs) => {
-            let n = list.len(xs)
-            let mut out: List[Value] = list.with_capacity(n)
-            for i in 0u64 .. n {
-                list.push(mut out, val_clone(xs[i]))
-            }
-            Arr(take out)
-        },
+        Arr(xs) => Arr(rc.share(xs)),
         Obj(o) => Obj(obj_clone(o)),
     }
 }
@@ -564,13 +574,13 @@ pub fn val_add_into(mut acc: Value, b: Value) -> Result[(), String] {
                 let Arr(take xs) = take prev else {
                     return Ok(())
                 }
-                let mut out = take xs
+                let mut out = array_owned(take xs)
                 let m = list.len(ys)
                 list.reserve(mut out, m)
                 for i in 0u64 .. m {
                     list.push(mut out, val_clone(ys[i]))
                 }
-                acc = Arr(take out)
+                acc = array(take out)
                 return Ok(())
             }
         },
@@ -620,7 +630,7 @@ pub fn val_add(a: Value, b: Value) -> Result[Value, String] {
             for i in 0u64 .. list.len(ys) {
                 list.push(mut out, val_clone(ys[i]))
             }
-            Ok(Arr(take out))
+            Ok(array(take out))
         },
         (Obj(ox), Obj(oy)) => Ok(Obj(obj_merge_shallow(ox, oy))),
         _ => Error(
@@ -646,7 +656,7 @@ pub fn val_sub(a: Value, b: Value) -> Result[Value, String] {
                     list.push(mut out, val_clone(xs[i]))
                 }
             }
-            Ok(Arr(take out))
+            Ok(array(take out))
         },
         _ => Error(
             "\(val_type_name(a)) (\(val_preview(a))) and \(val_type_name(b)) (\(val_preview(b))) cannot be subtracted",
@@ -758,9 +768,9 @@ pub fn val_div(a: Value, b: Value) -> Result[Value, String] {
         },
         (Str(s), Str(sep)) => {
             if string.byte_len(s) == 0 && string.byte_len(sep) > 0 {
-                Ok(Arr(list.new()))
+                Ok(array(list.new()))
             } else {
-                Ok(Arr(split_string(s, sep)))
+                Ok(array(split_string(s, sep)))
             }
         },
         _ => Error(

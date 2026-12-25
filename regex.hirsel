@@ -899,6 +899,6 @@ pub fn regex_match_to_value(re: CompiledRegex, hay_str: String, m: ReMatch) -> V
     obj_set(mut obj, "offset", Num(float.from_int(off)))
     obj_set(mut obj, "length", Num(float.from_int(end_c - off)))
     obj_set(mut obj, "string", Str(take matched))
-    obj_set(mut obj, "captures", Arr(take caps))
+    obj_set(mut obj, "captures", array(take caps))
     Obj(take obj)
 }

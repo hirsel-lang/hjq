@@ -263,7 +263,7 @@ fn eval_walk(
                     list.push(mut next_arr, take wv)
                 }
             }
-            eval_expr(prog, f_expr, Arr(take next_arr), env, mut st, emit)
+            eval_expr(prog, f_expr, array(take next_arr), env, mut st, emit)
         },
         Obj(o) => {
             let mut next_obj = obj_empty()
@@ -378,7 +378,7 @@ fn emit_all_paths(
                         None => true,
                     }
                     if keep {
-                        let fl = emit(mut st, Arr(val_clone_list(child)))?
+                        let fl = emit(mut st, array(val_clone_list(child)))?
                         if fl != FlowNext {
                             return Ok(fl)
                         }
@@ -417,7 +417,7 @@ fn emit_all_paths(
                         None => true,
                     }
                     if keep {
-                        let fl = emit(mut st, Arr(val_clone_list(child)))?
+                        let fl = emit(mut st, array(val_clone_list(child)))?
                         if fl != FlowNext {
                             return Ok(fl)
                         }
@@ -451,7 +451,7 @@ fn emit_combinations_rec(
     emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
 ) -> Result[Flow, EvalError] {
     if idx >= list.len(arrays) {
-        return emit(mut st, Arr(val_clone_list(acc)))
+        return emit(mut st, array(val_clone_list(acc)))
     }
     let row = view arrays[idx]
     for i in 0u64 .. list.len(row) {
@@ -502,7 +502,7 @@ fn compute_sort_keys(
     let mut keys: List[Value] = list.with_capacity(n)
     for i in 0u64 .. n {
         let kv = eval_collect(prog, key_expr, xs[i], env, mut st)?
-        list.push(mut keys, Arr(take kv))
+        list.push(mut keys, array(take kv))
     }
     Ok(take keys)
 }
@@ -576,7 +576,7 @@ pub fn eval_builtin(
         for i in 0u64 .. list.len(specs) {
             list.push(mut out, Str(clone(specs[i])))
         }
-        return emit(mut st, Arr(take out))
+        return emit(mut st, array(take out))
     }
     if name == "have_decnum" && arity == 0 {
         return emit(mut st, Bool(false))
@@ -745,7 +745,7 @@ pub fn eval_builtin(
                 for i in 0u64 .. n {
                     list.push(mut out, Num(float.from_int(i)))
                 }
-                emit(mut st, Arr(take out))
+                emit(mut st, array(take out))
             },
             Obj(o) => {
                 let ord = obj_sorted_indices(o)
@@ -753,7 +753,7 @@ pub fn eval_builtin(
                 for i in 0u64 .. list.len(ord) {
                     list.push(mut out, Str(clone(o.entries[ord[i]].key)))
                 }
-                emit(mut st, Arr(take out))
+                emit(mut st, array(take out))
             },
             _ => Error(runtime_err("\(val_type_name(input)) (\(val_preview(input))) has no keys")),
         }
@@ -766,7 +766,7 @@ pub fn eval_builtin(
                 for i in 0u64 .. n {
                     list.push(mut out, Num(float.from_int(i)))
                 }
-                emit(mut st, Arr(take out))
+                emit(mut st, array(take out))
             },
             Obj(o) => {
                 let n = list.len(o.entries)
@@ -774,7 +774,7 @@ pub fn eval_builtin(
                 for i in 0u64 .. n {
                     list.push(mut out, Str(clone(o.entries[i].key)))
                 }
-                emit(mut st, Arr(take out))
+                emit(mut st, array(take out))
             },
             _ => Error(runtime_err("\(val_type_name(input)) (\(val_preview(input))) has no keys")),
         }
@@ -861,7 +861,7 @@ pub fn eval_builtin(
                         return Ok(fl)
                     }
                 }
-                return emit(mut st, Arr(take out))
+                return emit(mut st, array(take out))
             },
             Obj(o) => {
                 for i in 0u64 .. list.len(o.entries) {
@@ -880,7 +880,7 @@ pub fn eval_builtin(
                         return Ok(fl)
                     }
                 }
-                return emit(mut st, Arr(take out))
+                return emit(mut st, array(take out))
             },
             _ => {
                 return Error(runtime_err(
@@ -913,7 +913,7 @@ pub fn eval_builtin(
                         list.push(mut out, take v)
                     }
                 }
-                return emit(mut st, Arr(take out))
+                return emit(mut st, array(take out))
             },
             Obj(o) => {
                 let mut out = obj_empty()
@@ -957,7 +957,7 @@ pub fn eval_builtin(
                     obj_set(mut e, "value", val_clone(o.entries[i].val))
                     list.push(mut out, Obj(take e))
                 }
-                emit(mut st, Arr(take out))
+                emit(mut st, array(take out))
             },
             Arr(xs) => {
                 let n = list.len(xs)
@@ -968,7 +968,7 @@ pub fn eval_builtin(
                     obj_set(mut e, "value", val_clone(xs[i]))
                     list.push(mut out, Obj(take e))
                 }
-                emit(mut st, Arr(take out))
+                emit(mut st, array(take out))
             },
             _ => Error(runtime_err("\(val_type_name(input)) (\(val_preview(input))) has no keys")),
         }
@@ -1245,7 +1245,7 @@ pub fn eval_builtin(
         }
         let mut out: List[Value] = list.new()
         flatten_into(xs, -1, mut out)
-        return emit(mut st, Arr(take out))
+        return emit(mut st, array(take out))
     }
     if name == "flatten" && arity == 1 {
         let Arr(xs) = input else {
@@ -1264,7 +1264,7 @@ pub fn eval_builtin(
             let di = clamp_to_i64(d)
             let mut out: List[Value] = list.new()
             flatten_into(xs, di, mut out)
-            let fl = emit(mut st, Arr(take out))?
+            let fl = emit(mut st, array(take out))?
             if fl != FlowNext {
                 return Ok(fl)
             }
@@ -1282,7 +1282,7 @@ pub fn eval_builtin(
             i -= 1
             list.push(mut out, val_clone(xs[i]))
         }
-        return emit(mut st, Arr(take out))
+        return emit(mut st, array(take out))
     }
     if name == "sort" && arity == 0 {
         let Arr(xs) = input else {
@@ -1307,7 +1307,7 @@ pub fn eval_builtin(
         if cmp_too_deep {
             return Error(runtime_err("Comparison too deep"))
         }
-        return emit(mut st, Arr(take out))
+        return emit(mut st, array(take out))
     }
     if name == "sort_by" && arity == 1 {
         let Arr(xs) = input else {
@@ -1321,7 +1321,7 @@ pub fn eval_builtin(
         for i in 0u64 .. list.len(idxs) {
             list.push(mut out, val_clone(xs[idxs[i]]))
         }
-        return emit(mut st, Arr(take out))
+        return emit(mut st, array(take out))
     }
     if name == "group_by" && arity == 1 {
         let Arr(xs) = input else {
@@ -1331,7 +1331,7 @@ pub fn eval_builtin(
         }
         let n = list.len(xs)
         if n == 0 {
-            return emit(mut st, Arr(list.new()))
+            return emit(mut st, array(list.new()))
         }
         let keys = compute_sort_keys(prog, args[0], xs, env, mut st)?
         let idxs = sort_keyed_indices(keys)?
@@ -1346,13 +1346,13 @@ pub fn eval_builtin(
             if eq {
                 list.push(mut cur_group, val_clone(xs[idxs[i]]))
             } else {
-                list.push(mut groups, Arr(take cur_group))
+                list.push(mut groups, array(take cur_group))
                 cur_group = list.new()
                 list.push(mut cur_group, val_clone(xs[idxs[i]]))
             }
         }
-        list.push(mut groups, Arr(take cur_group))
-        return emit(mut st, Arr(take groups))
+        list.push(mut groups, array(take cur_group))
+        return emit(mut st, array(take groups))
     }
     if name == "unique" && arity == 0 {
         let Arr(xs) = input else {
@@ -1362,7 +1362,7 @@ pub fn eval_builtin(
         }
         let n = list.len(xs)
         if n == 0 {
-            return emit(mut st, Arr(list.new()))
+            return emit(mut st, array(list.new()))
         }
         let mut sorted = val_clone_list(xs)
         let mut cmp_too_deep = false
@@ -1392,7 +1392,7 @@ pub fn eval_builtin(
                 list.push(mut out, val_clone(sorted[i]))
             }
         }
-        return emit(mut st, Arr(take out))
+        return emit(mut st, array(take out))
     }
     if name == "unique_by" && arity == 1 {
         let Arr(xs) = input else {
@@ -1402,7 +1402,7 @@ pub fn eval_builtin(
         }
         let n = list.len(xs)
         if n == 0 {
-            return emit(mut st, Arr(list.new()))
+            return emit(mut st, array(list.new()))
         }
         let keys = compute_sort_keys(prog, args[0], xs, env, mut st)?
         let idxs = sort_keyed_indices(keys)?
@@ -1417,7 +1417,7 @@ pub fn eval_builtin(
                 list.push(mut out, val_clone(xs[idxs[i]]))
             }
         }
-        return emit(mut st, Arr(take out))
+        return emit(mut st, array(take out))
     }
     if name == "min" && arity == 0 {
         let Arr(xs) = input else {
@@ -1591,7 +1591,7 @@ pub fn eval_builtin(
                 },
             }
             let out_v = if name == "indices" || name == "_strindices" {
-                Arr(take idxs)
+                array(take idxs)
             } else if name == "index" {
                 if list.len(idxs) > 0 {
                     val_clone(idxs[0])
@@ -1638,9 +1638,9 @@ pub fn eval_builtin(
                     }
                 }
             }
-            list.push(mut out, Arr(take col))
+            list.push(mut out, array(take col))
         }
-        return emit(mut st, Arr(take out))
+        return emit(mut st, array(take out))
     }
     if name == "combinations" && arity == 0 {
         let Arr(xs) = input else {
@@ -2032,7 +2032,7 @@ pub fn eval_builtin(
     if name == "path" && arity == 1 {
         let paths = eval_paths_collect(prog, args[0], input, env, mut st)?
         for i in 0u64 .. list.len(paths) {
-            let fl = emit(mut st, Arr(val_clone_list(paths[i])))?
+            let fl = emit(mut st, array(val_clone_list(paths[i])))?
             if fl != FlowNext {
                 return Ok(fl)
             }
@@ -2097,7 +2097,7 @@ pub fn eval_builtin(
         let paths = eval_paths_collect(prog, args[0], input, env, mut st)?
         let mut pvals: List[Value] = list.with_capacity(list.len(paths))
         for i in 0u64 .. list.len(paths) {
-            list.push(mut pvals, Arr(val_clone_list(paths[i])))
+            list.push(mut pvals, array(val_clone_list(paths[i])))
         }
         let res = delpaths_val(input, pvals)?
         return emit(mut st, take res)
@@ -2163,9 +2163,9 @@ pub fn eval_builtin(
             let mut pair: List[Value] = list.with_capacity(2)
             list.push(mut pair, val_clone(xs[i]))
             list.push(mut pair, take matched)
-            list.push(mut out, Arr(take pair))
+            list.push(mut out, array(take pair))
         }
-        return emit(mut st, Arr(take out))
+        return emit(mut st, array(take out))
     }
     if name == "JOIN" && (arity == 3 || arity == 4) {
         let idx_v = eval_single(prog, args[0], input, env, mut st)?
@@ -2184,9 +2184,9 @@ pub fn eval_builtin(
             list.push(mut pair, val_clone(items[i]))
             list.push(mut pair, take matched)
             let fl = if arity == 4 {
-                eval_expr(prog, args[3], Arr(take pair), env, mut st, emit)?
+                eval_expr(prog, args[3], array(take pair), env, mut st, emit)?
             } else {
-                emit(mut st, Arr(take pair))?
+                emit(mut st, array(take pair))?
             }
             if fl != FlowNext {
                 return Ok(fl)

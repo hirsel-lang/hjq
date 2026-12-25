@@ -804,7 +804,7 @@ fn with_getpath_from(
                     Some(take v) => take v,
                     None => Null,
                 }
-                let sliced = val_slice(Arr(val_clone_list(xs)), sv, ev)?
+                let sliced = val_slice(array(val_clone_list(xs)), sv, ev)?
                 return with_getpath_from(sliced, path, start + 1, cb)
             },
             _ => {},
@@ -1460,7 +1460,7 @@ fn eval_assign_owned(
                         setpath_mut(mut doc, paths[pi], take nv)?
                     },
                     None => {
-                        list.push(mut deletions, Arr(val_clone_list(paths[pi])))
+                        list.push(mut deletions, array(val_clone_list(paths[pi])))
                     },
                 }
             }
@@ -1679,7 +1679,7 @@ pub fn eval_expr_owned(
             if let EIdentity = view prog.exprs[inner] {
                 let mut xs: List[Value] = list.with_capacity(1)
                 list.push(mut xs, take input)
-                emit(mut st, Arr(take xs))
+                emit(mut st, array(take xs))
             } else {
                 eval_expr(prog, expr_id, input, env, mut st, emit)
             }
@@ -2249,7 +2249,7 @@ fn eval_expr_step(
             }
         },
         EArr(opt_inner) => match opt_inner {
-            None => Ok(StepDone(emit(mut st, Arr(list.new()))?)),
+            None => Ok(StepDone(emit(mut st, array(list.new()))?)),
             Some(inner) => {
                 let mut items: List[Value] = list.new()
                 let fl = eval_expr(
@@ -2266,7 +2266,7 @@ fn eval_expr_step(
                 if fl != FlowNext {
                     return Ok(StepDone(take fl))
                 }
-                Ok(StepDone(emit(mut st, Arr(take items))?))
+                Ok(StepDone(emit(mut st, array(take items))?))
             },
         },
         EObj(pairs) => {

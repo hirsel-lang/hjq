@@ -706,7 +706,7 @@ pub fn main(
             },
         }
         match hjq.parse_json_stream_bytes(raw_bytes) {
-            Ok(take vals) => list.push(mut vars, (clone(k), hjq.Arr(take vals))),
+            Ok(take vals) => list.push(mut vars, (clone(k), hjq.array(take vals))),
             Error(take msg) => {
                 write_err_line(err, "hjq: parse error in --slurpfile \(fpath): \(msg)")
                 return Error(Exit(status: 2))
@@ -850,7 +850,7 @@ pub fn main(
         }
         run_one_value(
             prog,
-            hjq.Arr(take slurp_acc),
+            hjq.array(take slurp_acc),
             vars,
             cfg,
             mut scratch,

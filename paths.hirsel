@@ -135,12 +135,12 @@ pub fn val_index_dynamic(base: Value, idx: Value) -> Result[Value, EvalError] {
                     return Ok(val_clone(xs[ui]))
                 }
             },
-            Arr(needle) => return Ok(Arr(find_subarray_indices(xs, needle))),
+            Arr(needle) => return Ok(array(find_subarray_indices(xs, needle))),
             _ => {},
         },
         Str(hay) => {
             if let Str(needle) = view idx {
-                return Ok(Arr(find_substr_indices(hay, needle)))
+                return Ok(array(find_substr_indices(hay, needle)))
             }
         },
         _ => {},
@@ -165,7 +165,7 @@ pub fn val_slice(base: Value, start_v: Value, end_v: Value) -> Result[Value, Eva
                     list.push(mut out, val_clone(xs[i]))
                 }
             }
-            Ok(Arr(take out))
+            Ok(array(take out))
         },
         Str(str_v) => {
             let n: i64 = int.narrow(str_char_len(str_v))
@@ -338,7 +338,7 @@ fn setpath_mut_rec(
                     let mut child = Null
                     setpath_mut_rec(mut child, path, idx + 1, take new_val)?
                     list.push(mut arr, take child)
-                    root = Arr(take arr)
+                    root = array(take arr)
                     Ok(())
                 },
                 Arr(_) => {
@@ -346,7 +346,7 @@ fn setpath_mut_rec(
                     let Arr(take xs) = take prev else {
                         return Ok(())
                     }
-                    let mut arr = take xs
+                    let mut arr = array_owned(take xs)
                     let n: i64 = int.narrow(list.len(arr))
                     let eff = if raw_i < 0 {
                         n + raw_i
@@ -354,12 +354,12 @@ fn setpath_mut_rec(
                         raw_i
                     }
                     if eff < 0 {
-                        root = Arr(take arr)
+                        root = array(take arr)
                         return Error(runtime_err("Out of bounds negative array index"))
                     }
                     let ui: u64 = int.narrow(eff)
                     if ui > 100000000 {
-                        root = Arr(take arr)
+                        root = array(take arr)
                         return Error(runtime_err("Array index too large"))
                     }
                     while list.len(arr) <= ui {
@@ -367,11 +367,11 @@ fn setpath_mut_rec(
                     }
                     if is_last {
                         arr[ui] = take new_val
-                        root = Arr(take arr)
+                        root = array(take arr)
                         Ok(())
                     } else {
                         let res = setpath_mut_rec(mut arr[ui], path, idx + 1, take new_val)
-                        root = Arr(take arr)
+                        root = array(take arr)
                         res
                     }
                 },
@@ -391,7 +391,7 @@ fn setpath_mut_rec(
                 Null | Arr(_) => {
                     let prev = replace(mut root, Null)
                     let xs = match take prev {
-                        Arr(take a) => take a,
+                        Arr(take a) => array_owned(take a),
                         _ => list.new(),
                     }
                     let n: i64 = int.narrow(list.len(xs))
@@ -408,7 +408,7 @@ fn setpath_mut_rec(
                         for j in su .. eu {
                             list.push(mut sub, val_clone(xs[j]))
                         }
-                        let mut sub_v = Arr(take sub)
+                        let mut sub_v = array(take sub)
                         setpath_mut_rec(mut sub_v, path, idx + 1, take new_val)?
                         take sub_v
                     } else {
@@ -431,7 +431,7 @@ fn setpath_mut_rec(
                     for j in eu .. list.len(xs) {
                         list.push(mut out, val_clone(xs[j]))
                     }
-                    root = Arr(take out)
+                    root = array(take out)
                     Ok(())
                 },
                 Str(_) => Error(runtime_err("Cannot update string slices")),
@@ -546,7 +546,7 @@ fn add_at_path_mut_rec(
                     let mut child = Null
                     add_at_path_mut_rec(mut child, path, idx + 1, rhs_val)?
                     list.push(mut arr, take child)
-                    root = Arr(take arr)
+                    root = array(take arr)
                     Ok(())
                 },
                 Arr(_) => {
@@ -554,7 +554,7 @@ fn add_at_path_mut_rec(
                     let Arr(take xs) = take prev else {
                         return Ok(())
                     }
-                    let mut arr = take xs
+                    let mut arr = array_owned(take xs)
                     let n: i64 = int.narrow(list.len(arr))
                     let eff = if raw_i < 0 {
                         n + raw_i
@@ -562,19 +562,19 @@ fn add_at_path_mut_rec(
                         raw_i
                     }
                     if eff < 0 {
-                        root = Arr(take arr)
+                        root = array(take arr)
                         return Error(runtime_err("Out of bounds negative array index"))
                     }
                     let ui: u64 = int.narrow(eff)
                     if ui > 100000000 {
-                        root = Arr(take arr)
+                        root = array(take arr)
                         return Error(runtime_err("Array index too large"))
                     }
                     while list.len(arr) <= ui {
                         list.push(mut arr, Null)
                     }
                     let res = add_at_path_mut_rec(mut arr[ui], path, idx + 1, rhs_val)
-                    root = Arr(take arr)
+                    root = array(take arr)
                     res
                 },
                 _ => Error(runtime_err("Cannot index \(val_type_name(root)) with number")),
@@ -645,7 +645,7 @@ fn delpath_one_mut(mut root: Value, path: List[Value], idx: u64) -> Result[(), E
                     let Arr(take xs) = take prev else {
                         return Ok(())
                     }
-                    let mut arr = take xs
+                    let mut arr = array_owned(take xs)
                     let n: i64 = int.narrow(list.len(arr))
                     let eff = if raw_i < 0 {
                         n + raw_i
@@ -653,7 +653,7 @@ fn delpath_one_mut(mut root: Value, path: List[Value], idx: u64) -> Result[(), E
                         raw_i
                     }
                     if eff < 0 || eff >= n {
-                        root = Arr(take arr)
+                        root = array(take arr)
                         return Ok(())
                     }
                     let ui: u64 = int.narrow(eff)
@@ -663,7 +663,7 @@ fn delpath_one_mut(mut root: Value, path: List[Value], idx: u64) -> Result[(), E
                     } else {
                         delpath_one_mut(mut arr[ui], path, idx + 1)
                     }
-                    root = Arr(take arr)
+                    root = array(take arr)
                     res
                 },
                 _ => Error(runtime_err("Cannot delete numeric index from \(val_type_name(root))")),
@@ -701,7 +701,7 @@ fn delpath_one_mut(mut root: Value, path: List[Value], idx: u64) -> Result[(), E
                     for j in eu .. list.len(xs) {
                         list.push(mut out, val_clone(xs[j]))
                     }
-                    root = Arr(take out)
+                    root = array(take out)
                     Ok(())
                 },
                 _ => Error(runtime_err("Cannot delete slice from \(val_type_name(root))")),
