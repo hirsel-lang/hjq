@@ -465,18 +465,26 @@ fn emit_combinations_rec(
     Ok(FlowNext)
 }
 
-fn sort_keyed_indices(keys: List[Value]) -> Result[List[u64], EvalError] {
-    let n = list.len(keys)
+type SortKeys {
+    values: List[Value],
+    offsets: List[u64],
+}
+
+fn key_at(keys: SortKeys, i: u64) -> View[List[Value]] in keys {
+    list.slice(keys.values, keys.offsets[i], keys.offsets[i + 1])
+}
+
+fn sort_keyed_indices(keys: SortKeys) -> Result[List[u64], EvalError] {
+    let n = list.len(keys.offsets) - 1
     let mut idxs: List[u64] = list.with_capacity(n)
     for i in 0u64 .. n {
         list.push(mut idxs, i)
     }
     let mut cmp_too_deep = false
-    list.sort(
+    list.sort_stable(
         mut idxs,
         scoped fn(ai: u64, bi: u64) -> Order {
-            match val_cmp_checked(keys[ai], keys[bi]) {
-                Ok(Equal) => order.cmp(ai, bi),
+            match array_cmp(key_at(keys, ai), key_at(keys, bi), 0) {
                 Ok(c) => c,
                 Error(_) => {
                     cmp_too_deep = true
@@ -497,14 +505,26 @@ fn compute_sort_keys(
     xs: List[Value],
     env: EnvRef,
     mut st: EvalState,
-) -> Result[List[Value], EvalError] {
+) -> Result[SortKeys, EvalError] {
     let n = list.len(xs)
-    let mut keys: List[Value] = list.with_capacity(n)
+    let mut values: List[Value] = list.with_capacity(n)
+    let mut offsets: List[u64] = list.with_capacity(n + 1)
+    list.push(mut offsets, 0)
     for i in 0u64 .. n {
-        let kv = eval_collect(prog, key_expr, xs[i], env, mut st)?
-        list.push(mut keys, array(take kv))
+        let _ = eval_expr(
+            prog,
+            key_expr,
+            xs[i],
+            env,
+            mut st,
+            scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+                list.push(mut values, take v)
+                Ok(FlowNext)
+            },
+        )?
+        list.push(mut offsets, list.len(values))
     }
-    Ok(take keys)
+    Ok(SortKeys(values: take values, offsets: take offsets))
 }
 
 pub fn eval_builtin(
@@ -1339,7 +1359,7 @@ pub fn eval_builtin(
         let mut cur_group: List[Value] = list.new()
         list.push(mut cur_group, val_clone(xs[idxs[0]]))
         for i in 1u64 .. n {
-            let eq = match val_eq_checked(keys[idxs[i]], keys[idxs[i - 1]]) {
+            let eq = match array_eq(key_at(keys, idxs[i]), key_at(keys, idxs[i - 1]), 0) {
                 Ok(b) => b,
                 Error(take msg) => return Error(runtime_err(msg)),
             }
@@ -1409,7 +1429,7 @@ pub fn eval_builtin(
         let mut out: List[Value] = list.new()
         list.push(mut out, val_clone(xs[idxs[0]]))
         for i in 1u64 .. n {
-            let c = match val_cmp_checked(keys[idxs[i]], keys[idxs[i - 1]]) {
+            let c = match array_cmp(key_at(keys, idxs[i]), key_at(keys, idxs[i - 1]), 0) {
                 Ok(o) => o,
                 Error(take msg) => return Error(runtime_err(msg)),
             }
@@ -1448,7 +1468,7 @@ pub fn eval_builtin(
         let keys = compute_sort_keys(prog, args[0], xs, env, mut st)?
         let mut best = 0u64
         for i in 1u64 .. list.len(xs) {
-            let c = match val_cmp_checked(keys[i], keys[best]) {
+            let c = match array_cmp(key_at(keys, i), key_at(keys, best), 0) {
                 Ok(o) => o,
                 Error(take msg) => return Error(runtime_err(msg)),
             }
@@ -1487,7 +1507,7 @@ pub fn eval_builtin(
         let keys = compute_sort_keys(prog, args[0], xs, env, mut st)?
         let mut best = 0u64
         for i in 1u64 .. list.len(xs) {
-            let c = match val_cmp_checked(keys[i], keys[best]) {
+            let c = match array_cmp(key_at(keys, i), key_at(keys, best), 0) {
                 Ok(o) => o,
                 Error(take msg) => return Error(runtime_err(msg)),
             }

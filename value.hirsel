@@ -215,6 +215,19 @@ pub fn val_eq_checked(a: Value, b: Value) -> Result[bool, String] {
     val_eq_depth(a, b, 0)
 }
 
+fn array_eq(xs: List[Value], ys: List[Value], depth: u64) -> Result[bool, String] {
+    let n = list.len(xs)
+    if n != list.len(ys) {
+        return Ok(false)
+    }
+    for i in 0u64 .. n {
+        if !val_eq_depth(xs[i], ys[i], depth + 1)? {
+            return Ok(false)
+        }
+    }
+    Ok(true)
+}
+
 fn val_eq_depth(a: Value, b: Value, depth: u64) -> Result[bool, String] {
     if depth > MAX_VALUE_DEPTH {
         return Error("Equality check too deep")
@@ -243,18 +256,7 @@ fn val_eq_depth(a: Value, b: Value, depth: u64) -> Result[bool, String] {
             _ => Ok(false),
         },
         Arr(xs) => match view b {
-            Arr(ys) => {
-                let n = list.len(xs)
-                if n != list.len(ys) {
-                    return Ok(false)
-                }
-                for i in 0u64 .. n {
-                    if !val_eq_depth(xs[i], ys[i], depth + 1)? {
-                        return Ok(false)
-                    }
-                }
-                Ok(true)
-            },
+            Arr(ys) => array_eq(xs, ys, depth),
             _ => Ok(false),
         },
         Obj(ox) => match view b {
@@ -313,6 +315,23 @@ pub fn val_cmp_checked_at(a: Value, b: Value, depth: u64) -> Result[Order, Strin
     val_cmp_depth(a, b, depth)
 }
 
+fn array_cmp(xs: List[Value], ys: List[Value], depth: u64) -> Result[Order, String] {
+    let nx = list.len(xs)
+    let ny = list.len(ys)
+    let m = if nx < ny {
+        nx
+    } else {
+        ny
+    }
+    for i in 0u64 .. m {
+        let c = val_cmp_depth(xs[i], ys[i], depth + 1)?
+        if c != Equal {
+            return Ok(c)
+        }
+    }
+    Ok(order.cmp(nx, ny))
+}
+
 fn val_cmp_depth(a: Value, b: Value, depth: u64) -> Result[Order, String] {
     if depth > MAX_VALUE_DEPTH {
         return Error("Comparison too deep")
@@ -350,22 +369,7 @@ fn val_cmp_depth(a: Value, b: Value, depth: u64) -> Result[Order, String] {
             _ => Ok(Equal),
         },
         Arr(xs) => match view b {
-            Arr(ys) => {
-                let nx = list.len(xs)
-                let ny = list.len(ys)
-                let m = if nx < ny {
-                    nx
-                } else {
-                    ny
-                }
-                for i in 0u64 .. m {
-                    let c = val_cmp_depth(xs[i], ys[i], depth + 1)?
-                    if c != Equal {
-                        return Ok(c)
-                    }
-                }
-                Ok(order.cmp(nx, ny))
-            },
+            Arr(ys) => array_cmp(xs, ys, depth),
             _ => Ok(Equal),
         },
         Obj(ox) => match view b {

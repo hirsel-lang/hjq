@@ -600,3 +600,19 @@ fn decimal_literals_survive_until_arithmetic() {
         ["[[1,1.0,1.00],[true,true,true],\"1,1.0,1.00\",\"1|1.0|1.00\"]"],
     )
 }
+
+@test
+fn ordered_key_streams_are_stable() {
+    expect_eq(
+        "[sort_by(.k[]) | .[].i], [group_by(.k[])[] | map(.i)], [unique_by(.k[])[] | .i]",
+        "[{\"i\":0,\"k\":[1,2]},{\"i\":1,\"k\":[]},{\"i\":2,\"k\":[1]},{\"i\":3,\"k\":[1,2]},{\"i\":4,\"k\":[[1]]}]",
+        ["[1,2,0,3,4]", "[[1],[2],[0,3],[4]]", "[1,2,0,4]"],
+    )
+    expect_eq(
+        "[range(257)] | group_by(. % 7) | map([.[0],.[-1],length])",
+        "null",
+        ["[[0,252,37],[1,253,37],[2,254,37],[3,255,37],[4,256,37],[5,250,36],[6,251,36]]"],
+    )
+    expect_eq("[min_by(.[]),max_by(.[])]", "[[1,2],[1],[],[2]]", ["[[],[2]]"])
+    expect_runtime_err("group_by(if . == 3 then error(\"bad key\") else . end)", "[1,2,3]")
+}
