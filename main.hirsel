@@ -433,13 +433,14 @@ fn process_json_stream_source(
     mut slurp_acc: List[hjq.Value],
 ) -> Result[(), Exit] waits {
     let mut buf: Bytes = list.with_capacity(65536)
+    let mut frame = hjq.frame_cursor()
     let mut pos = 0u64
     let mut eof = false
     loop {
         if stats.halted {
             break
         }
-        match hjq.find_next_json_value(buf, pos, eof) {
+        match hjq.resume_json_frame(buf, pos, eof, mut frame) {
             hjq.FrameValue(vs, ve) => {
                 let slice = list.slice(buf, vs, ve)
                 let val = match hjq.parse_json_one(slice) {

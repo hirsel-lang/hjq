@@ -616,3 +616,59 @@ fn ordered_key_streams_are_stable() {
     expect_eq("[min_by(.[]),max_by(.[])]", "[[1,2],[1],[],[2]]", ["[[],[2]]"])
     expect_runtime_err("group_by(if . == 3 then error(\"bad key\") else . end)", "[1,2,3]")
 }
+
+@test
+fn incremental_frames_survive_compaction_and_escapes() {
+    let inputs: List[
+        String,
+    ] = [
+        "   [1,{\"x\":[\"a\\\"}b\\\\\",\"🙂\",\"\\u0000\"]},null]{}",
+        "\"a\\\\\\\"b\"false",
+        "\"unterminated\\",
+        " [\"\\\\\", [1, 2",
+        "  -12.000e-10 true",
+        "false",
+    ]
+    for j in 0u64 .. list.len(inputs) {
+        let b = string.as_bytes(inputs[j])
+        let n = list.len(b)
+        let mut padded: Bytes = clone(b"prev")
+        list.append(mut padded, b)
+        for step in 1u64 .. n + 1 {
+            let mut cursor = frame_cursor()
+            let mut end = step
+            let mut first = true
+            loop {
+                let eof = end > n
+                if eof {
+                    end = n
+                }
+                let skip = if first {
+                    4u64
+                } else {
+                    0u64
+                }
+                let got = resume_json_frame(
+                    list.slice(padded, 4 - skip, 4 + end),
+                    skip,
+                    eof,
+                    mut cursor,
+                )
+                let want = scalar_frame(list.slice(b, 0, end), 0, eof)
+                match (got, want) {
+                    (FrameValue(a, z), FrameValue(lo, hi)) => {
+                        if a != skip + lo || z != skip + hi || cursor.scanned != 0 {
+                            fail("frame bounds at step \(step)")
+                        }
+                        break
+                    },
+                    (FrameNeedMore, FrameNeedMore) => {},
+                    (FrameEmpty, FrameEmpty) => {},
+                    _ => fail("frame state at step \(step)"),
+                }
+                first = false
+                end += step
+            }
+        }
+    }
+}
