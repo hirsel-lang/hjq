@@ -1734,7 +1734,15 @@ pub fn eval_expr_owned(
     }
 }
 
-type TailStep = StepDone(Flow) | StepJump(u64, EnvRef, Option[Value])
+type TailStep = StepDone(Flow) | StepJump(u64, EnvRef, Option[Value]) | StepFork(u64, u64)
+
+type Alternative {
+    expr: u64,
+    env: EnvRef,
+    vars: u64,
+    funcs: u64,
+    owned: Option[Value],
+}
 
 pub fn eval_expr(
     prog: Program,
@@ -1770,32 +1778,52 @@ fn eval_expr_loop(
     let mut cur_expr = expr_id
     let mut cur_env = env
     let mut cur_owned: Option[Value] = None
+    let mut pending: List[Alternative] = list.new()
     loop {
+        let n = list.len(pending)
+        let vars = if n == 0 {
+            entry_vars
+        } else {
+            pending[n - 1].vars
+        }
+        let funcs = if n == 0 {
+            entry_funcs
+        } else {
+            pending[n - 1].funcs
+        }
         let step = match view cur_owned {
-            Some(
-                ov,
-            ) => eval_expr_step(
-                prog,
-                cur_expr,
-                ov,
-                cur_env,
-                entry_vars,
-                entry_funcs,
-                mut st,
-                emit,
-            )?,
-            None => eval_expr_step(
-                prog,
-                cur_expr,
-                input,
-                cur_env,
-                entry_vars,
-                entry_funcs,
-                mut st,
-                emit,
-            )?,
+            Some(ov) => eval_expr_step(prog, cur_expr, ov, cur_env, vars, funcs, mut st, emit)?,
+            None => eval_expr_step(prog, cur_expr, input, cur_env, vars, funcs, mut st, emit)?,
         }
         match take step {
+            StepFork(lhs, rhs) => {
+                let saved = match view cur_owned {
+                    Some(v) => Some(val_clone(v)),
+                    None => None,
+                }
+                list.push(
+                    mut pending,
+                    Alternative(
+                        expr: rhs,
+                        env: cur_env,
+                        vars: list.len(st.vars),
+                        funcs: list.len(st.funcs),
+                        owned: take saved,
+                    ),
+                )
+                cur_expr = lhs
+            },
+            StepDone(FlowNext) => {
+                let Some(take alt) = list.pop(mut pending) else {
+                    return Ok(FlowNext)
+                }
+                list.truncate(mut st.vars, alt.vars)
+                list.truncate(mut st.funcs, alt.funcs)
+                cur_expr = alt.expr
+                cur_env = alt.env
+                let mut restored = take alt
+                cur_owned = replace(mut restored.owned, None)
+            },
             StepDone(take fl) => return Ok(take fl),
             StepJump(next_expr, next_env, take next_in) => {
                 cur_expr = next_expr
@@ -1867,13 +1895,7 @@ fn eval_expr_step(
             )?
             Ok(StepDone(take fl))
         },
-        EComma(lhs, rhs) => {
-            let fl = eval_expr(prog, lhs, input, env, mut st, emit)?
-            if fl != FlowNext {
-                return Ok(StepDone(take fl))
-            }
-            Ok(StepJump(rhs, env, None))
-        },
+        EComma(lhs, rhs) => Ok(StepFork(lhs, rhs)),
         EBind(lhs, pat, rhs) => {
             let fl = eval_expr(
                 prog,

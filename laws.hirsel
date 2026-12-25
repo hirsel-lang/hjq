@@ -543,3 +543,20 @@ fn json_number_spellings_and_output_modes() {
         fail("raw output")
     }
 }
+
+@test
+fn deferred_stream_branches() {
+    expect_eq(
+        "def down: if . > 0 then ., (.-1 | down), -. end; [down] | [length, .[0], .[20000], .[-1]]",
+        "20000",
+        ["[40001,20000,0,-20000]"],
+    )
+    expect_eq(
+        "def f($x): if $x > 0 then f($x-1), [$x,.] else empty end; [f(3)]",
+        "9",
+        ["[[1,9],[2,9],[3,9]]"],
+    )
+    expect_eq("[first((1,2),error(\"late\"))]", "0", ["[1]"])
+    expect_eq("[label $out | (1,(2,break $out),3),4]", "0", ["[1,2]"])
+    expect_eq("[try (1,(error(\"bad\"),2),3) catch .]", "null", ["[1,\"bad\"]"])
+}
