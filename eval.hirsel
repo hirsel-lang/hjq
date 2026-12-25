@@ -114,6 +114,35 @@ pub fn env_lookup_func(st: EvalState, env: EnvRef, name: String, arity: u64) -> 
     None
 }
 
+fn collect_pat_vars(prog: Program, pid: u64, mut out: List[String]) {
+    match view prog.patterns[pid] {
+        PatVar(name) => list.push(mut out, clone(name)),
+        PatArr(ps) => {
+            for i in 0u64 .. list.len(ps) {
+                collect_pat_vars(prog, ps[i], mut out)
+            }
+        },
+        PatObj(entries) => {
+            for i in 0u64 .. list.len(entries) {
+                collect_pat_vars(prog, entries[i].pat, mut out)
+            }
+        },
+        PatAlt(alts) => {
+            for i in 0u64 .. list.len(alts) {
+                collect_pat_vars(prog, alts[i], mut out)
+            }
+        },
+    }
+}
+
+fn bind_pat_vars_null(mut st: EvalState, env: EnvRef, names: List[String]) -> EnvRef {
+    let mut cur = env
+    for i in 0u64 .. list.len(names) {
+        cur = env_bind_var(mut st, cur, clone(names[i]), Null)
+    }
+    cur
+}
+
 fn bind_pattern(
     prog: Program,
     pid: u64,
@@ -198,14 +227,21 @@ fn bind_pattern(
             }
         },
         PatAlt(alts) => {
+            let mut all_vars: List[String] = list.new()
+            collect_pat_vars(prog, pid, mut all_vars)
             let mut last_err: Option[EvalError] = None
             for i in 0u64 .. list.len(alts) {
                 let saved_vars = list.len(st.vars)
-                match bind_pattern(prog, alts[i], val, orig_input, env, mut st) {
+                let base_env = bind_pat_vars_null(mut st, env, all_vars)
+                match bind_pattern(prog, alts[i], val, orig_input, base_env, mut st) {
                     Ok(new_env) => return Ok(new_env),
+                    Error(RuntimeErr(take ev)) => {
+                        list.truncate(mut st.vars, saved_vars)
+                        last_err = Some(RuntimeErr(take ev))
+                    },
                     Error(take e) => {
                         list.truncate(mut st.vars, saved_vars)
-                        last_err = Some(take e)
+                        return Error(take e)
                     },
                 }
             }
@@ -215,6 +251,85 @@ fn bind_pattern(
             }
         },
     }
+}
+
+fn eval_bind_rhs(
+    prog: Program,
+    pat: u64,
+    bound_v: Value,
+    rhs: u64,
+    input: Value,
+    env: EnvRef,
+    mut st: EvalState,
+    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
+) -> Result[Flow, EvalError] {
+    if let PatAlt(alts) = view prog.patterns[pat] {
+        let mut all_vars: List[String] = list.new()
+        collect_pat_vars(prog, pat, mut all_vars)
+        let mut last_err: Option[EvalError] = None
+        for i in 0u64 .. list.len(alts) {
+            let saved_vars = list.len(st.vars)
+            let saved_funcs = list.len(st.funcs)
+            let base_env = bind_pat_vars_null(mut st, env, all_vars)
+            match bind_pattern(prog, alts[i], bound_v, input, base_env, mut st) {
+                Ok(new_env) => {
+                    let res = eval_expr(prog, rhs, input, new_env, mut st, emit)
+                    list.truncate(mut st.vars, saved_vars)
+                    list.truncate(mut st.funcs, saved_funcs)
+                    match take res {
+                        Ok(take fl) => return Ok(take fl),
+                        Error(RuntimeErr(take ev)) => {
+                            last_err = Some(RuntimeErr(take ev))
+                        },
+                        Error(take e) => return Error(take e),
+                    }
+                },
+                Error(RuntimeErr(take ev)) => {
+                    list.truncate(mut st.vars, saved_vars)
+                    list.truncate(mut st.funcs, saved_funcs)
+                    last_err = Some(RuntimeErr(take ev))
+                },
+                Error(take e) => {
+                    list.truncate(mut st.vars, saved_vars)
+                    list.truncate(mut st.funcs, saved_funcs)
+                    return Error(take e)
+                },
+            }
+        }
+        return match take last_err {
+            Some(take e) => Error(take e),
+            None => Ok(FlowNext),
+        }
+    }
+    let saved_vars = list.len(st.vars)
+    let saved_funcs = list.len(st.funcs)
+    let new_env = bind_pattern(prog, pat, bound_v, input, env, mut st)?
+    let res = eval_expr(prog, rhs, input, new_env, mut st, emit)
+    list.truncate(mut st.vars, saved_vars)
+    list.truncate(mut st.funcs, saved_funcs)
+    res
+}
+
+fn eval_single_opt(
+    prog: Program,
+    expr_id: u64,
+    input: Value,
+    env: EnvRef,
+    mut st: EvalState,
+) -> Result[Option[Value], EvalError] {
+    let mut found: Option[Value] = None
+    let _ = eval_expr(
+        prog,
+        expr_id,
+        input,
+        env,
+        mut st,
+        scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+            found = Some(take v)
+            Ok(FlowBreak("__internal_single__"))
+        },
+    )?
+    Ok(take found)
 }
 
 pub fn eval_single(
@@ -437,12 +552,30 @@ fn eval_binop_values(op: BinOp, a: Value, b: Value) -> Result[Value, EvalError] 
             Ok(take v) => Ok(take v),
             Error(take msg) => Error(runtime_err(msg)),
         },
-        OpEq => Ok(Bool(val_eq(a, b))),
-        OpNe => Ok(Bool(!val_eq(a, b))),
-        OpLt => Ok(Bool(val_cmp(a, b) == Less)),
-        OpLe => Ok(Bool(val_cmp(a, b) != Greater)),
-        OpGt => Ok(Bool(val_cmp(a, b) == Greater)),
-        OpGe => Ok(Bool(val_cmp(a, b) != Less)),
+        OpEq => match val_eq_checked(a, b) {
+            Ok(eq) => Ok(Bool(eq)),
+            Error(take msg) => Error(runtime_err(msg)),
+        },
+        OpNe => match val_eq_checked(a, b) {
+            Ok(eq) => Ok(Bool(!eq)),
+            Error(take msg) => Error(runtime_err(msg)),
+        },
+        OpLt => match val_cmp_checked(a, b) {
+            Ok(ord) => Ok(Bool(ord == Less)),
+            Error(take msg) => Error(runtime_err(msg)),
+        },
+        OpLe => match val_cmp_checked(a, b) {
+            Ok(ord) => Ok(Bool(ord != Greater)),
+            Error(take msg) => Error(runtime_err(msg)),
+        },
+        OpGt => match val_cmp_checked(a, b) {
+            Ok(ord) => Ok(Bool(ord == Greater)),
+            Error(take msg) => Error(runtime_err(msg)),
+        },
+        OpGe => match val_cmp_checked(a, b) {
+            Ok(ord) => Ok(Bool(ord != Less)),
+            Error(take msg) => Error(runtime_err(msg)),
+        },
         OpAnd => Ok(Bool(val_truthy(a) && val_truthy(b))),
         OpOr => Ok(Bool(val_truthy(a) || val_truthy(b))),
         OpAlt => Ok(
@@ -618,6 +751,83 @@ fn push_recurse_paths(v: Value, prefix: List[Value], mut out: List[List[Value]])
     }
 }
 
+fn with_getpath_from(
+    root: Value,
+    path: List[Value],
+    start: u64,
+    cb: scoped fn(v: Value) -> Result[(), EvalError],
+) -> Result[(), EvalError] {
+    if start >= list.len(path) {
+        return cb(root)
+    }
+    if start > MAX_PATH_DEPTH {
+        return Error(runtime_err("Path too deep"))
+    }
+    match view root {
+        Null => return cb(Null),
+        Obj(o) => {
+            if let Str(k) = view path[start] {
+                return match obj_find(o, k) {
+                    Some(idx) => with_getpath_from(o.entries[idx].val, path, start + 1, cb),
+                    None => cb(Null),
+                }
+            }
+        },
+        Arr(xs) => match view path[start] {
+            Num(x) => {
+                if float.is_nan(x) || !float.is_finite(x) {
+                    return cb(Null)
+                }
+                let n: i64 = int.narrow(list.len(xs))
+                let raw_i = match f64_to_i64(float.floor(x)) {
+                    Ok(v) => v,
+                    Error(_) => return cb(Null),
+                }
+                let eff = if raw_i < 0 {
+                    n + raw_i
+                } else {
+                    raw_i
+                }
+                if eff < 0 || eff >= n {
+                    return cb(Null)
+                } else {
+                    let ui: u64 = int.narrow(eff)
+                    return with_getpath_from(xs[ui], path, start + 1, cb)
+                }
+            },
+            Obj(so) => {
+                let sv = match obj_get(so, "start") {
+                    Some(take v) => take v,
+                    None => Null,
+                }
+                let ev = match obj_get(so, "end") {
+                    Some(take v) => take v,
+                    None => Null,
+                }
+                let sliced = val_slice(Arr(val_clone_list(xs)), sv, ev)?
+                return with_getpath_from(sliced, path, start + 1, cb)
+            },
+            _ => {},
+        },
+        Str(s) => {
+            if let Obj(so) = view path[start] {
+                let sv = match obj_get(so, "start") {
+                    Some(take v) => take v,
+                    None => Null,
+                }
+                let ev = match obj_get(so, "end") {
+                    Some(take v) => take v,
+                    None => Null,
+                }
+                let sliced = val_slice(Str(clone(s)), sv, ev)?
+                return with_getpath_from(sliced, path, start + 1, cb)
+            }
+        },
+        _ => {},
+    }
+    Error(runtime_err("Cannot index \(val_type_name(root)) with \(val_type_name(path[start]))"))
+}
+
 fn eval_paths_into(
     prog: Program,
     expr_id: u64,
@@ -639,31 +849,37 @@ fn eval_paths_into(
         EField(base, key, opt) => {
             let mut base_paths: List[List[Value]] = list.new()
             eval_paths_into(prog, base, cur, prefix, env, mut st, mut base_paths)?
+            let p_len = list.len(prefix)
             for i in 0u64 .. list.len(base_paths) {
-                let bval = match getpath_val(
+                let res = with_getpath_from(
                     cur,
-                    list_drop_prefix(base_paths[i], list.len(prefix)),
-                ) {
-                    Ok(take v) => take v,
-                    Error(take e) => {
-                        if opt {
-                            continue
-                        } else {
-                            return Error(take e)
+                    base_paths[i],
+                    p_len,
+                    scoped fn(bval: Value) -> Result[(), EvalError] {
+                        match bval {
+                            Obj(_) | Null => {
+                                let mut p = val_clone_list(base_paths[i])
+                                list.push(mut p, Str(clone(key)))
+                                list.push(mut out, take p)
+                                Ok(())
+                            },
+                            _ => {
+                                if !opt {
+                                    Error(runtime_err(
+                                        "Cannot index \(val_type_name(bval)) with string (\(val_preview(Str(clone(key)))))",
+                                    ))
+                                } else {
+                                    Ok(())
+                                }
+                            },
                         }
                     },
-                }
-                match bval {
-                    Obj(_) | Null => {
-                        let mut p = val_clone_list(base_paths[i])
-                        list.push(mut p, Str(clone(key)))
-                        list.push(mut out, take p)
-                    },
-                    _ => {
+                )
+                match take res {
+                    Ok(()) => {},
+                    Error(take e) => {
                         if !opt {
-                            return Error(runtime_err(
-                                "Cannot index \(val_type_name(bval)) with string (\(val_preview(Str(clone(key)))))",
-                            ))
+                            return Error(take e)
                         }
                     },
                 }
@@ -674,61 +890,81 @@ fn eval_paths_into(
             let mut base_paths: List[List[Value]] = list.new()
             eval_paths_into(prog, base, cur, prefix, env, mut st, mut base_paths)?
             let idx_vals = eval_collect(prog, idx_e, cur, env, mut st)?
+            let p_len = list.len(prefix)
             for i in 0u64 .. list.len(base_paths) {
-                let bval = match getpath_val(
+                let res = with_getpath_from(
                     cur,
-                    list_drop_prefix(base_paths[i], list.len(prefix)),
-                ) {
-                    Ok(take v) => take v,
-                    Error(take e) => {
-                        if opt {
-                            continue
-                        } else {
-                            return Error(take e)
-                        }
-                    },
-                }
-                for j in 0u64 .. list.len(idx_vals) {
-                    match (view bval, view idx_vals[j]) {
-                        (Obj(_), Str(k)) | (Null, Str(k)) => {
-                            let mut p = val_clone_list(base_paths[i])
-                            list.push(mut p, Str(clone(k)))
-                            list.push(mut out, take p)
-                        },
-                        (Arr(xs), Num(x)) => {
-                            if float.is_nan(x) || !float.is_finite(x) {
-                                let mut p = val_clone_list(base_paths[i])
-                                list.push(mut p, Num(x))
-                                list.push(mut out, take p)
-                            } else {
-                                let n: i64 = int.narrow(list.len(xs))
-                                let raw_i = match f64_to_i64(float.floor(x)) {
-                                    Ok(v) => v,
-                                    Error(_) => 0i64,
-                                }
-                                let eff = if raw_i < 0 {
-                                    n + raw_i
-                                } else {
-                                    raw_i
-                                }
-                                let mut p = val_clone_list(base_paths[i])
-                                list.push(mut p, Num(float.from_int(eff)))
-                                list.push(mut out, take p)
+                    base_paths[i],
+                    p_len,
+                    scoped fn(bval: Value) -> Result[(), EvalError] {
+                        for j in 0u64 .. list.len(idx_vals) {
+                            let mut handled = false
+                            match view bval {
+                                Obj(_) => {
+                                    if let Str(k) = view idx_vals[j] {
+                                        let mut p = val_clone_list(base_paths[i])
+                                        list.push(mut p, Str(clone(k)))
+                                        list.push(mut out, take p)
+                                        handled = true
+                                    }
+                                },
+                                Null => match view idx_vals[j] {
+                                    Str(k) => {
+                                        let mut p = val_clone_list(base_paths[i])
+                                        list.push(mut p, Str(clone(k)))
+                                        list.push(mut out, take p)
+                                        handled = true
+                                    },
+                                    Num(x) => {
+                                        let mut p = val_clone_list(base_paths[i])
+                                        list.push(mut p, Num(x))
+                                        list.push(mut out, take p)
+                                        handled = true
+                                    },
+                                    _ => {},
+                                },
+                                Arr(xs) => {
+                                    if let Num(x) = view idx_vals[j] {
+                                        if float.is_nan(x) || !float.is_finite(x) {
+                                            let mut p = val_clone_list(base_paths[i])
+                                            list.push(mut p, Num(x))
+                                            list.push(mut out, take p)
+                                        } else {
+                                            let n: i64 = int.narrow(list.len(xs))
+                                            let raw_i = match f64_to_i64(float.floor(x)) {
+                                                Ok(v) => v,
+                                                Error(_) => 0i64,
+                                            }
+                                            let eff = if raw_i < 0 {
+                                                n + raw_i
+                                            } else {
+                                                raw_i
+                                            }
+                                            let mut p = val_clone_list(base_paths[i])
+                                            list.push(mut p, Num(float.from_int(eff)))
+                                            list.push(mut out, take p)
+                                        }
+                                        handled = true
+                                    }
+                                },
+                                _ => {},
                             }
-                        },
-                        (Null, Num(x)) => {
-                            let mut p = val_clone_list(base_paths[i])
-                            list.push(mut p, Num(x))
-                            list.push(mut out, take p)
-                        },
-                        _ => {
-                            if !opt {
+                            if !handled && !opt {
                                 return Error(runtime_err(
                                     "Cannot index \(val_type_name(bval)) with \(val_type_name(idx_vals[j]))",
                                 ))
                             }
-                        },
-                    }
+                        }
+                        Ok(())
+                    },
+                )
+                match take res {
+                    Ok(()) => {},
+                    Error(take e) => {
+                        if !opt {
+                            return Error(take e)
+                        }
+                    },
                 }
             }
             Ok(())
@@ -744,43 +980,62 @@ fn eval_paths_into(
                 Some(ee) => eval_single(prog, ee, cur, env, mut st)?,
                 None => Null,
             }
+            let p_len = list.len(prefix)
             for i in 0u64 .. list.len(base_paths) {
-                let bval = match getpath_val(
+                let res = with_getpath_from(
                     cur,
-                    list_drop_prefix(base_paths[i], list.len(prefix)),
-                ) {
-                    Ok(take v) => take v,
-                    Error(take e) => {
-                        if opt {
-                            continue
-                        } else {
-                            return Error(take e)
+                    base_paths[i],
+                    p_len,
+                    scoped fn(bval: Value) -> Result[(), EvalError] {
+                        match bval {
+                            Arr(xs) => {
+                                let n: i64 = int.narrow(list.len(xs))
+                                let sn = normalize_slice_bound(sv, n, 0, false)?
+                                let en = normalize_slice_bound(ev, n, n, true)?
+                                let mut so = obj_empty()
+                                obj_set(mut so, "start", Num(float.from_int(sn)))
+                                obj_set(mut so, "end", Num(float.from_int(en)))
+                                let mut p = val_clone_list(base_paths[i])
+                                list.push(mut p, Obj(take so))
+                                list.push(mut out, take p)
+                                Ok(())
+                            },
+                            Str(s) => {
+                                let n: i64 = int.narrow(str_char_len(s))
+                                let sn = normalize_slice_bound(sv, n, 0, false)?
+                                let en = normalize_slice_bound(ev, n, n, true)?
+                                let mut so = obj_empty()
+                                obj_set(mut so, "start", Num(float.from_int(sn)))
+                                obj_set(mut so, "end", Num(float.from_int(en)))
+                                let mut p = val_clone_list(base_paths[i])
+                                list.push(mut p, Obj(take so))
+                                list.push(mut out, take p)
+                                Ok(())
+                            },
+                            Null => {
+                                let mut so = obj_empty()
+                                obj_set(mut so, "start", val_clone(sv))
+                                obj_set(mut so, "end", val_clone(ev))
+                                let mut p = val_clone_list(base_paths[i])
+                                list.push(mut p, Obj(take so))
+                                list.push(mut out, take p)
+                                Ok(())
+                            },
+                            _ => {
+                                if !opt {
+                                    Error(runtime_err("Cannot slice \(val_type_name(bval))"))
+                                } else {
+                                    Ok(())
+                                }
+                            },
                         }
                     },
-                }
-                match view bval {
-                    Arr(xs) => {
-                        let n: i64 = int.narrow(list.len(xs))
-                        let sn = normalize_slice_bound(sv, n, 0)?
-                        let en = normalize_slice_bound(ev, n, n)?
-                        let mut so = obj_empty()
-                        obj_set(mut so, "start", Num(float.from_int(sn)))
-                        obj_set(mut so, "end", Num(float.from_int(en)))
-                        let mut p = val_clone_list(base_paths[i])
-                        list.push(mut p, Obj(take so))
-                        list.push(mut out, take p)
-                    },
-                    Null => {
-                        let mut so = obj_empty()
-                        obj_set(mut so, "start", val_clone(sv))
-                        obj_set(mut so, "end", val_clone(ev))
-                        let mut p = val_clone_list(base_paths[i])
-                        list.push(mut p, Obj(take so))
-                        list.push(mut out, take p)
-                    },
-                    _ => {
+                )
+                match take res {
+                    Ok(()) => {},
+                    Error(take e) => {
                         if !opt {
-                            return Error(runtime_err("Cannot slice \(val_type_name(bval))"))
+                            return Error(take e)
                         }
                     },
                 }
@@ -790,40 +1045,47 @@ fn eval_paths_into(
         EIter(base, opt) => {
             let mut base_paths: List[List[Value]] = list.new()
             eval_paths_into(prog, base, cur, prefix, env, mut st, mut base_paths)?
+            let p_len = list.len(prefix)
             for i in 0u64 .. list.len(base_paths) {
-                let bval = match getpath_val(
+                let res = with_getpath_from(
                     cur,
-                    list_drop_prefix(base_paths[i], list.len(prefix)),
-                ) {
-                    Ok(take v) => take v,
+                    base_paths[i],
+                    p_len,
+                    scoped fn(bval: Value) -> Result[(), EvalError] {
+                        match bval {
+                            Arr(xs) => {
+                                for j in 0u64 .. list.len(xs) {
+                                    let mut p = val_clone_list(base_paths[i])
+                                    list.push(mut p, Num(float.from_int(j)))
+                                    list.push(mut out, take p)
+                                }
+                                Ok(())
+                            },
+                            Obj(o) => {
+                                for j in 0u64 .. list.len(o.entries) {
+                                    let mut p = val_clone_list(base_paths[i])
+                                    list.push(mut p, Str(clone(o.entries[j].key)))
+                                    list.push(mut out, take p)
+                                }
+                                Ok(())
+                            },
+                            _ => {
+                                if !opt {
+                                    Error(runtime_err(
+                                        "Cannot iterate over \(val_type_name(bval)) (\(val_preview(bval)))",
+                                    ))
+                                } else {
+                                    Ok(())
+                                }
+                            },
+                        }
+                    },
+                )
+                match take res {
+                    Ok(()) => {},
                     Error(take e) => {
-                        if opt {
-                            continue
-                        } else {
-                            return Error(take e)
-                        }
-                    },
-                }
-                match bval {
-                    Arr(xs) => {
-                        for j in 0u64 .. list.len(xs) {
-                            let mut p = val_clone_list(base_paths[i])
-                            list.push(mut p, Num(float.from_int(j)))
-                            list.push(mut out, take p)
-                        }
-                    },
-                    Obj(o) => {
-                        for j in 0u64 .. list.len(o.entries) {
-                            let mut p = val_clone_list(base_paths[i])
-                            list.push(mut p, Str(clone(o.entries[j].key)))
-                            list.push(mut out, take p)
-                        }
-                    },
-                    _ => {
                         if !opt {
-                            return Error(runtime_err(
-                                "Cannot iterate over \(val_type_name(bval)) (\(val_preview(bval)))",
-                            ))
+                            return Error(take e)
                         }
                     },
                 }
@@ -833,9 +1095,16 @@ fn eval_paths_into(
         EPipe(lhs, rhs) => {
             let mut mid_paths: List[List[Value]] = list.new()
             eval_paths_into(prog, lhs, cur, prefix, env, mut st, mut mid_paths)?
+            let p_len = list.len(prefix)
             for i in 0u64 .. list.len(mid_paths) {
-                let mval = getpath_val(cur, list_drop_prefix(mid_paths[i], list.len(prefix)))?
-                eval_paths_into(prog, rhs, mval, mid_paths[i], env, mut st, mut out)?
+                with_getpath_from(
+                    cur,
+                    mid_paths[i],
+                    p_len,
+                    scoped fn(mval: Value) -> Result[(), EvalError] {
+                        eval_paths_into(prog, rhs, mval, mid_paths[i], env, mut st, mut out)
+                    },
+                )?
             }
             Ok(())
         },
@@ -1118,16 +1387,172 @@ fn eval_paths_into(
     }
 }
 
-fn list_drop_prefix(xs: List[Value], drop: u64) -> List[Value] {
-    let n = list.len(xs)
-    if drop >= n {
-        return list.new()
+fn eval_assign_owned(
+    prog: Program,
+    op: AssignOp,
+    lhs: u64,
+    rhs: u64,
+    take input: Value,
+    env: EnvRef,
+    mut st: EvalState,
+    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
+) -> Result[Flow, EvalError] {
+    let paths = eval_paths_collect(prog, lhs, input, env, mut st)?
+    match op {
+        AssignSet => {
+            let mut rvals = eval_collect(prog, rhs, input, env, mut st)?
+            let rn = list.len(rvals)
+            if rn == 0 {
+                return Ok(FlowNext)
+            }
+            let mut base_doc = take input
+            for ri in 0u64 .. rn {
+                if ri + 1 == rn {
+                    let pn = list.len(paths)
+                    for pi in 0u64 .. pn {
+                        if pi + 1 == pn {
+                            let rv = replace(mut rvals[ri], Null)
+                            setpath_mut(mut base_doc, paths[pi], take rv)?
+                        } else {
+                            setpath_mut(mut base_doc, paths[pi], val_clone(rvals[ri]))?
+                        }
+                    }
+                    return emit(mut st, take base_doc)
+                } else {
+                    let mut doc = val_clone(base_doc)
+                    for pi in 0u64 .. list.len(paths) {
+                        setpath_mut(mut doc, paths[pi], val_clone(rvals[ri]))?
+                    }
+                    let fl = emit(mut st, take doc)?
+                    if fl != FlowNext {
+                        return Ok(fl)
+                    }
+                }
+            }
+            Ok(FlowNext)
+        },
+        AssignUpdate => {
+            let mut doc = take input
+            let mut deletions: List[Value] = list.new()
+            for pi in 0u64 .. list.len(paths) {
+                let mut first_val: Option[Value] = None
+                with_getpath_from(
+                    doc,
+                    paths[pi],
+                    0,
+                    scoped fn(cur_val: Value) -> Result[(), EvalError] {
+                        let _ = eval_expr(
+                            prog,
+                            rhs,
+                            cur_val,
+                            env,
+                            mut st,
+                            scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+                                first_val = Some(take v)
+                                Ok(FlowBreak("__internal_upd__"))
+                            },
+                        )?
+                        Ok(())
+                    },
+                )?
+                match take first_val {
+                    Some(take nv) => {
+                        setpath_mut(mut doc, paths[pi], take nv)?
+                    },
+                    None => {
+                        list.push(mut deletions, Arr(val_clone_list(paths[pi])))
+                    },
+                }
+            }
+            if list.len(deletions) > 0 {
+                delpaths_mut(mut doc, deletions)?
+            }
+            emit(mut st, take doc)
+        },
+        AssignAdd => {
+            let rvals = eval_collect(prog, rhs, input, env, mut st)?
+            let rn = list.len(rvals)
+            if rn == 0 {
+                return Ok(FlowNext)
+            }
+            let mut base_doc = take input
+            for ri in 0u64 .. rn {
+                if ri + 1 == rn {
+                    for pi in 0u64 .. list.len(paths) {
+                        add_at_path_mut(mut base_doc, paths[pi], rvals[ri])?
+                    }
+                    return emit(mut st, take base_doc)
+                } else {
+                    let mut doc = val_clone(base_doc)
+                    for pi in 0u64 .. list.len(paths) {
+                        add_at_path_mut(mut doc, paths[pi], rvals[ri])?
+                    }
+                    let fl = emit(mut st, take doc)?
+                    if fl != FlowNext {
+                        return Ok(fl)
+                    }
+                }
+            }
+            Ok(FlowNext)
+        },
+        _ => {
+            let rvals = eval_collect(prog, rhs, input, env, mut st)?
+            let rn = list.len(rvals)
+            if rn == 0 {
+                return Ok(FlowNext)
+            }
+            let bin = match op {
+                AssignSub => OpSub,
+                AssignMul => OpMul,
+                AssignDiv => OpDiv,
+                AssignMod => OpMod,
+                _ => OpAlt,
+            }
+            let mut base_doc = take input
+            for ri in 0u64 .. rn {
+                if ri + 1 == rn {
+                    for pi in 0u64 .. list.len(paths) {
+                        let mut next_v: Option[Value] = None
+                        with_getpath_from(
+                            base_doc,
+                            paths[pi],
+                            0,
+                            scoped fn(cur_val: Value) -> Result[(), EvalError] {
+                                next_v = Some(eval_binop_values(bin, cur_val, rvals[ri])?)
+                                Ok(())
+                            },
+                        )?
+                        if let Some(take nv) = take next_v {
+                            setpath_mut(mut base_doc, paths[pi], take nv)?
+                        }
+                    }
+                    return emit(mut st, take base_doc)
+                } else {
+                    let mut doc = val_clone(base_doc)
+                    for pi in 0u64 .. list.len(paths) {
+                        let mut next_v: Option[Value] = None
+                        with_getpath_from(
+                            doc,
+                            paths[pi],
+                            0,
+                            scoped fn(cur_val: Value) -> Result[(), EvalError] {
+                                next_v = Some(eval_binop_values(bin, cur_val, rvals[ri])?)
+                                Ok(())
+                            },
+                        )?
+                        if let Some(take nv) = take next_v {
+                            setpath_mut(mut doc, paths[pi], take nv)?
+                        }
+                    }
+                    let fl = emit(mut st, take doc)?
+                    if fl != FlowNext {
+                        return Ok(fl)
+                    }
+                }
+            }
+            Ok(FlowNext)
+        },
     }
-    let mut out: List[Value] = list.with_capacity(n - drop)
-    for i in drop .. n {
-        list.push(mut out, val_clone(xs[i]))
-    }
-    take out
 }
 
 fn eval_assign(
@@ -1140,79 +1565,176 @@ fn eval_assign(
     mut st: EvalState,
     emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
 ) -> Result[Flow, EvalError] {
-    let paths = eval_paths_collect(prog, lhs, input, env, mut st)?
-    match op {
-        AssignSet => {
-            let rvals = eval_collect(prog, rhs, input, env, mut st)?
-            for ri in 0u64 .. list.len(rvals) {
-                let mut doc = val_clone(input)
-                for pi in 0u64 .. list.len(paths) {
-                    doc = setpath_val(doc, paths[pi], val_clone(rvals[ri]))?
-                }
-                let fl = emit(mut st, take doc)?
-                if fl != FlowNext {
-                    return Ok(fl)
-                }
-            }
-            Ok(FlowNext)
+    eval_assign_owned(prog, op, lhs, rhs, val_clone(input), env, mut st, emit)
+}
+
+fn is_single_expr(prog: Program, expr_id: u64) -> bool {
+    match view prog.exprs[expr_id] {
+        EIdentity => true,
+        ELitNull => true,
+        ELitBool(_) => true,
+        ELitNum(_) => true,
+        ELitStr(_) => true,
+        EVar(_) => true,
+        ELoc(_) => true,
+        ENeg(a) => is_single_expr(prog, a),
+        EField(a, _, _) => is_single_expr(prog, a),
+        EBin(op, a, b) => match op {
+            OpAlt => false,
+            _ => is_single_expr(prog, a) && is_single_expr(prog, b),
         },
-        AssignUpdate => {
-            let mut doc = val_clone(input)
-            let mut deletions: List[Value] = list.new()
-            for pi in 0u64 .. list.len(paths) {
-                let cur_val = getpath_val(doc, paths[pi])?
-                let mut first_val: Option[Value] = None
-                let _ = eval_expr(
-                    prog,
-                    rhs,
-                    cur_val,
-                    env,
-                    mut st,
-                    scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
-                        first_val = Some(take v)
-                        Ok(FlowBreak("__internal_upd__"))
-                    },
-                )?
-                match take first_val {
-                    Some(take nv) => {
-                        doc = setpath_val(doc, paths[pi], take nv)?
-                    },
-                    None => {
-                        list.push(mut deletions, Arr(val_clone_list(paths[pi])))
-                    },
-                }
-            }
-            if list.len(deletions) > 0 {
-                doc = delpaths_val(doc, deletions)?
-            }
-            emit(mut st, take doc)
-        },
-        _ => {
-            let rvals = eval_collect(prog, rhs, input, env, mut st)?
-            let bin = match op {
-                AssignAdd => OpAdd,
-                AssignSub => OpSub,
-                AssignMul => OpMul,
-                AssignDiv => OpDiv,
-                AssignMod => OpMod,
-                _ => OpAlt,
-            }
-            for ri in 0u64 .. list.len(rvals) {
-                let mut doc = val_clone(input)
-                for pi in 0u64 .. list.len(paths) {
-                    let cur_val = getpath_val(doc, paths[pi])?
-                    let nv = eval_binop_values(bin, cur_val, rvals[ri])?
-                    doc = setpath_val(doc, paths[pi], take nv)?
-                }
-                let fl = emit(mut st, take doc)?
-                if fl != FlowNext {
-                    return Ok(fl)
-                }
-            }
-            Ok(FlowNext)
-        },
+        _ => false,
     }
 }
+
+fn can_own_input(prog: Program, expr_id: u64) -> bool {
+    match view prog.exprs[expr_id] {
+        EIdentity => true,
+        EPipe(_, _) => true,
+        EAssign(_, _, _) => true,
+        EBin(OpAdd, lhs, _) => match view prog.exprs[lhs] {
+            EIdentity => true,
+            _ => false,
+        },
+        EArr(Some(inner)) => match view prog.exprs[inner] {
+            EIdentity => true,
+            _ => false,
+        },
+        EObj(pairs) => {
+            if list.len(pairs) == 1 {
+                match (view pairs[0].key, view prog.exprs[pairs[0].val]) {
+                    (KeyLit(_), EIdentity) => true,
+                    _ => false,
+                }
+            } else {
+                false
+            }
+        },
+        EDefs(_, body) => can_own_input(prog, body),
+        ELabel(_, body) => can_own_input(prog, body),
+        _ => false,
+    }
+}
+
+pub fn eval_expr_owned(
+    prog: Program,
+    expr_id: u64,
+    take input: Value,
+    env: EnvRef,
+    mut st: EvalState,
+    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
+) -> Result[Flow, EvalError] {
+    match view prog.exprs[expr_id] {
+        EIdentity => emit(mut st, take input),
+        EPipe(
+            lhs,
+            rhs,
+        ) => eval_expr_owned(
+            prog,
+            lhs,
+            take input,
+            env,
+            mut st,
+            scoped fn(mut st: EvalState, take mid: Value) -> Result[Flow, EvalError] {
+                eval_expr_owned(prog, rhs, take mid, env, mut st, emit)
+            },
+        ),
+        EAssign(op, lhs, rhs) => {
+            eval_assign_owned(prog, op, lhs, rhs, take input, env, mut st, emit)
+        },
+        EBin(OpAdd, lhs, rhs) => {
+            if let EIdentity = view prog.exprs[lhs] {
+                let mut rvals = eval_collect(prog, rhs, input, env, mut st)?
+                let rn = list.len(rvals)
+                if rn == 0 {
+                    return Ok(FlowNext)
+                }
+                let mut cur_in = take input
+                for ri in 0u64 .. rn {
+                    let rv = replace(mut rvals[ri], Null)
+                    if ri + 1 == rn {
+                        match val_add_take(mut cur_in, take rv) {
+                            Ok(()) => return emit(mut st, take cur_in),
+                            Error(take msg) => return Error(runtime_err(msg)),
+                        }
+                    } else {
+                        let mut cloned = val_clone(cur_in)
+                        match val_add_take(mut cloned, take rv) {
+                            Ok(()) => {
+                                let fl = emit(mut st, take cloned)?
+                                if fl != FlowNext {
+                                    return Ok(fl)
+                                }
+                            },
+                            Error(take msg) => return Error(runtime_err(msg)),
+                        }
+                    }
+                }
+                Ok(FlowNext)
+            } else {
+                eval_expr(prog, expr_id, input, env, mut st, emit)
+            }
+        },
+        EArr(Some(inner)) => {
+            if let EIdentity = view prog.exprs[inner] {
+                let mut xs: List[Value] = list.with_capacity(1)
+                list.push(mut xs, take input)
+                emit(mut st, Arr(take xs))
+            } else {
+                eval_expr(prog, expr_id, input, env, mut st, emit)
+            }
+        },
+        EObj(pairs) => {
+            if list.len(pairs) == 1 {
+                if let (
+                    KeyLit(kname),
+                    EIdentity,
+                ) = (view pairs[0].key, view prog.exprs[pairs[0].val]) {
+                    let mut o = obj_empty()
+                    obj_set(mut o, clone(kname), take input)
+                    return emit(mut st, Obj(take o))
+                }
+            }
+            eval_expr(prog, expr_id, input, env, mut st, emit)
+        },
+        ELabel(lname, body) => {
+            match eval_expr_owned(prog, body, take input, env, mut st, emit)? {
+                FlowBreak(bname) => {
+                    if bname == lname {
+                        Ok(FlowNext)
+                    } else {
+                        Ok(FlowBreak(clone(bname)))
+                    }
+                },
+                other => Ok(take other),
+            }
+        },
+        EDefs(defs, body) => {
+            let saved_funcs = list.len(st.funcs)
+            let saved_vars = list.len(st.vars)
+            let mut cur_env = env
+            for i in 0u64 .. list.len(defs) {
+                cur_env = env_bind_func(
+                    mut st,
+                    cur_env,
+                    clone(defs[i].name),
+                    list.len(defs[i].params),
+                    defs[i].body,
+                    clone_func_params(defs[i].params),
+                    cur_env,
+                    true,
+                )
+            }
+            let res = eval_expr_owned(prog, body, take input, cur_env, mut st, emit)
+            list.truncate(mut st.funcs, saved_funcs)
+            list.truncate(mut st.vars, saved_vars)
+            res
+        },
+        _ => eval_expr(prog, expr_id, input, env, mut st, emit),
+    }
+}
+
+type TailStep = StepDone(Flow) | StepJump(u64, EnvRef, Option[Value])
 
 pub fn eval_expr(
     prog: Program,
@@ -1222,43 +1744,101 @@ pub fn eval_expr(
     mut st: EvalState,
     emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
 ) -> Result[Flow, EvalError] {
-    if st.depth > 2048 {
+    if st.depth > 16384 {
         return Error(runtime_err("Maximum recursion depth exceeded"))
     }
     st.depth += 1
-    let res = eval_expr_inner(prog, expr_id, input, env, mut st, emit)
+    let entry_vars = list.len(st.vars)
+    let entry_funcs = list.len(st.funcs)
+    let res = eval_expr_loop(prog, expr_id, input, env, entry_vars, entry_funcs, mut st, emit)
+    list.truncate(mut st.vars, entry_vars)
+    list.truncate(mut st.funcs, entry_funcs)
     st.depth -= 1
     res
 }
 
-fn eval_expr_inner(
+fn eval_expr_loop(
     prog: Program,
     expr_id: u64,
     input: Value,
     env: EnvRef,
+    entry_vars: u64,
+    entry_funcs: u64,
     mut st: EvalState,
     emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
 ) -> Result[Flow, EvalError] {
+    let mut cur_expr = expr_id
+    let mut cur_env = env
+    let mut cur_owned: Option[Value] = None
+    loop {
+        let step = match view cur_owned {
+            Some(
+                ov,
+            ) => eval_expr_step(
+                prog,
+                cur_expr,
+                ov,
+                cur_env,
+                entry_vars,
+                entry_funcs,
+                mut st,
+                emit,
+            )?,
+            None => eval_expr_step(
+                prog,
+                cur_expr,
+                input,
+                cur_env,
+                entry_vars,
+                entry_funcs,
+                mut st,
+                emit,
+            )?,
+        }
+        match take step {
+            StepDone(take fl) => return Ok(take fl),
+            StepJump(next_expr, next_env, take next_in) => {
+                cur_expr = next_expr
+                cur_env = next_env
+                if let Some(take nv) = take next_in {
+                    cur_owned = Some(take nv)
+                }
+            },
+        }
+    }
+}
+
+fn eval_expr_step(
+    prog: Program,
+    expr_id: u64,
+    input: Value,
+    env: EnvRef,
+    entry_vars: u64,
+    entry_funcs: u64,
+    mut st: EvalState,
+    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
+) -> Result[TailStep, EvalError] {
     match view prog.exprs[expr_id] {
-        EIdentity => emit(mut st, val_clone(input)),
-        ERecurse => eval_recurse_val(input, mut st, emit),
-        ELitNull => emit(mut st, Null),
-        ELitBool(b) => emit(mut st, Bool(b)),
-        ELitNum(n) => emit(mut st, Num(n)),
-        ELitStr(s) => emit(mut st, Str(clone(s))),
+        EIdentity => Ok(StepDone(emit(mut st, val_clone(input))?)),
+        ERecurse => Ok(StepDone(eval_recurse_val(input, mut st, emit)?)),
+        ELitNull => Ok(StepDone(emit(mut st, Null)?)),
+        ELitBool(b) => Ok(StepDone(emit(mut st, Bool(b))?)),
+        ELitNum(n) => Ok(StepDone(emit(mut st, Num(n))?)),
+        ELitStr(s) => Ok(StepDone(emit(mut st, Str(clone(s)))?)),
         EFormat(fk) => {
             let out = apply_format(fk, input)?
-            emit(mut st, Str(take out))
+            Ok(StepDone(emit(mut st, Str(take out))?))
         },
         EInterp(fmt, parts) => {
-            eval_interp_rec(prog, fmt, parts, 0, string.new(), input, env, mut st, emit)
+            let fl = eval_interp_rec(prog, fmt, parts, 0, string.new(), input, env, mut st, emit)?
+            Ok(StepDone(take fl))
         },
         EVar(name) => {
             if name == "ENV" {
-                return emit(mut st, Obj(obj_empty()))
+                return Ok(StepDone(emit(mut st, Obj(obj_empty()))?))
             }
             match env_lookup_var(st, env, name) {
-                Some(take v) => emit(mut st, take v),
+                Some(take v) => Ok(StepDone(emit(mut st, take v)?)),
                 None => Error(runtime_err("$\(name) is not defined")),
             }
         },
@@ -1266,48 +1846,50 @@ fn eval_expr_inner(
             let mut o = obj_empty()
             obj_set(mut o, "file", Str("<top-level>"))
             obj_set(mut o, "line", Num(float.from_int(line)))
-            emit(mut st, Obj(take o))
+            Ok(StepDone(emit(mut st, Obj(take o))?))
         },
         EPipe(lhs, rhs) => {
-            eval_expr(
+            if is_single_expr(prog, lhs) {
+                match eval_single_opt(prog, lhs, input, env, mut st)? {
+                    Some(take mid) => return Ok(StepJump(rhs, env, Some(take mid))),
+                    None => return Ok(StepDone(FlowNext)),
+                }
+            }
+            let fl = eval_expr(
                 prog,
                 lhs,
                 input,
                 env,
                 mut st,
                 scoped fn(mut st: EvalState, take mid: Value) -> Result[Flow, EvalError] {
-                    eval_expr(prog, rhs, mid, env, mut st, emit)
+                    eval_expr_owned(prog, rhs, take mid, env, mut st, emit)
                 },
-            )
+            )?
+            Ok(StepDone(take fl))
         },
         EComma(lhs, rhs) => {
             let fl = eval_expr(prog, lhs, input, env, mut st, emit)?
             if fl != FlowNext {
-                return Ok(fl)
+                return Ok(StepDone(take fl))
             }
-            eval_expr(prog, rhs, input, env, mut st, emit)
+            Ok(StepJump(rhs, env, None))
         },
         EBind(lhs, pat, rhs) => {
-            eval_expr(
+            let fl = eval_expr(
                 prog,
                 lhs,
                 input,
                 env,
                 mut st,
                 scoped fn(mut st: EvalState, take bound_v: Value) -> Result[Flow, EvalError] {
-                    let saved_vars = list.len(st.vars)
-                    let saved_funcs = list.len(st.funcs)
-                    let new_env = bind_pattern(prog, pat, bound_v, input, env, mut st)?
-                    let res = eval_expr(prog, rhs, input, new_env, mut st, emit)
-                    list.truncate(mut st.vars, saved_vars)
-                    list.truncate(mut st.funcs, saved_funcs)
-                    res
+                    eval_bind_rhs(prog, pat, bound_v, rhs, input, env, mut st, emit)
                 },
-            )
+            )?
+            Ok(StepDone(take fl))
         },
         EBin(op, lhs, rhs) => match op {
             OpAnd => {
-                eval_expr(
+                let fl = eval_expr(
                     prog,
                     lhs,
                     input,
@@ -1332,10 +1914,11 @@ fn eval_expr_inner(
                             )
                         }
                     },
-                )
+                )?
+                Ok(StepDone(take fl))
             },
             OpOr => {
-                eval_expr(
+                let fl = eval_expr(
                     prog,
                     lhs,
                     input,
@@ -1360,7 +1943,8 @@ fn eval_expr_inner(
                             )
                         }
                     },
-                )
+                )?
+                Ok(StepDone(take fl))
             },
             OpAlt => {
                 let mut produced_truthy = false
@@ -1380,12 +1964,12 @@ fn eval_expr_inner(
                     },
                 )?
                 if fl != FlowNext {
-                    return Ok(fl)
+                    return Ok(StepDone(take fl))
                 }
                 if !produced_truthy {
-                    eval_expr(prog, rhs, input, env, mut st, emit)
+                    Ok(StepJump(rhs, env, None))
                 } else {
-                    Ok(FlowNext)
+                    Ok(StepDone(FlowNext))
                 }
             },
             _ => {
@@ -1397,15 +1981,15 @@ fn eval_expr_inner(
                         let out = eval_binop_values(op, lvals[li], rvals[ri])?
                         let fl = emit(mut st, take out)?
                         if fl != FlowNext {
-                            return Ok(fl)
+                            return Ok(StepDone(take fl))
                         }
                     }
                 }
-                Ok(FlowNext)
+                Ok(StepDone(FlowNext))
             },
         },
         ENeg(inner) => {
-            eval_expr(
+            let fl = eval_expr(
                 prog,
                 inner,
                 input,
@@ -1417,11 +2001,27 @@ fn eval_expr_inner(
                         Error(take msg) => Error(runtime_err(msg)),
                     }
                 },
-            )
+            )?
+            Ok(StepDone(take fl))
         },
-        EAssign(op, lhs, rhs) => eval_assign(prog, op, lhs, rhs, input, env, mut st, emit),
+        EAssign(op, lhs, rhs) => {
+            let fl = eval_assign(prog, op, lhs, rhs, input, env, mut st, emit)?
+            Ok(StepDone(take fl))
+        },
         EField(base, key, opt) => {
-            eval_expr(
+            if let EIdentity = view prog.exprs[base] {
+                return match val_index_field(input, key) {
+                    Ok(take fv) => Ok(StepDone(emit(mut st, take fv)?)),
+                    Error(take e) => {
+                        if opt {
+                            Ok(StepDone(FlowNext))
+                        } else {
+                            Error(take e)
+                        }
+                    },
+                }
+            }
+            let fl = eval_expr(
                 prog,
                 base,
                 input,
@@ -1439,11 +2039,30 @@ fn eval_expr_inner(
                         },
                     }
                 },
-            )
+            )?
+            Ok(StepDone(take fl))
         },
         EIndex(base, idx_e, opt) => {
             let idx_vals = eval_collect(prog, idx_e, input, env, mut st)?
-            eval_expr(
+            if let EIdentity = view prog.exprs[base] {
+                for i in 0u64 .. list.len(idx_vals) {
+                    match val_index_dynamic(input, idx_vals[i]) {
+                        Ok(take fv) => {
+                            let fl = emit(mut st, take fv)?
+                            if fl != FlowNext {
+                                return Ok(StepDone(take fl))
+                            }
+                        },
+                        Error(take e) => {
+                            if !opt {
+                                return Error(take e)
+                            }
+                        },
+                    }
+                }
+                return Ok(StepDone(FlowNext))
+            }
+            let fl = eval_expr(
                 prog,
                 base,
                 input,
@@ -1467,7 +2086,8 @@ fn eval_expr_inner(
                     }
                     Ok(FlowNext)
                 },
-            )
+            )?
+            Ok(StepDone(take fl))
         },
         ESlice(base, s_opt, e_opt, opt) => {
             let svals = match s_opt {
@@ -1478,7 +2098,27 @@ fn eval_expr_inner(
                 Some(ee) => eval_collect(prog, ee, input, env, mut st)?,
                 None => [Null],
             }
-            eval_expr(
+            if let EIdentity = view prog.exprs[base] {
+                for si in 0u64 .. list.len(svals) {
+                    for ei in 0u64 .. list.len(evals) {
+                        match val_slice(input, svals[si], evals[ei]) {
+                            Ok(take sv) => {
+                                let fl = emit(mut st, take sv)?
+                                if fl != FlowNext {
+                                    return Ok(StepDone(take fl))
+                                }
+                            },
+                            Error(take e) => {
+                                if !opt {
+                                    return Error(take e)
+                                }
+                            },
+                        }
+                    }
+                }
+                return Ok(StepDone(FlowNext))
+            }
+            let fl = eval_expr(
                 prog,
                 base,
                 input,
@@ -1504,10 +2144,42 @@ fn eval_expr_inner(
                     }
                     Ok(FlowNext)
                 },
-            )
+            )?
+            Ok(StepDone(take fl))
         },
         EIter(base, opt) => {
-            eval_expr(
+            if let EIdentity = view prog.exprs[base] {
+                return match view input {
+                    Arr(xs) => {
+                        for i in 0u64 .. list.len(xs) {
+                            let fl = emit(mut st, val_clone(xs[i]))?
+                            if fl != FlowNext {
+                                return Ok(StepDone(take fl))
+                            }
+                        }
+                        Ok(StepDone(FlowNext))
+                    },
+                    Obj(o) => {
+                        for i in 0u64 .. list.len(o.entries) {
+                            let fl = emit(mut st, val_clone(o.entries[i].val))?
+                            if fl != FlowNext {
+                                return Ok(StepDone(take fl))
+                            }
+                        }
+                        Ok(StepDone(FlowNext))
+                    },
+                    _ => {
+                        if opt {
+                            Ok(StepDone(FlowNext))
+                        } else {
+                            Error(runtime_err(
+                                "Cannot iterate over \(val_type_name(input)) (\(val_preview(input)))",
+                            ))
+                        }
+                    },
+                }
+            }
+            let fl = eval_expr(
                 prog,
                 base,
                 input,
@@ -1544,17 +2216,18 @@ fn eval_expr_inner(
                         },
                     }
                 },
-            )
+            )?
+            Ok(StepDone(take fl))
         },
         EOpt(inner) => {
             match eval_expr(prog, inner, input, env, mut st, emit) {
-                Ok(fl) => Ok(fl),
-                Error(RuntimeErr(_)) => Ok(FlowNext),
+                Ok(fl) => Ok(StepDone(take fl)),
+                Error(RuntimeErr(_)) => Ok(StepDone(FlowNext)),
                 Error(take e) => Error(take e),
             }
         },
         EArr(opt_inner) => match opt_inner {
-            None => emit(mut st, Arr(list.new())),
+            None => Ok(StepDone(emit(mut st, Arr(list.new()))?)),
             Some(inner) => {
                 let mut items: List[Value] = list.new()
                 let fl = eval_expr(
@@ -1569,29 +2242,83 @@ fn eval_expr_inner(
                     },
                 )?
                 if fl != FlowNext {
-                    return Ok(fl)
+                    return Ok(StepDone(take fl))
                 }
-                emit(mut st, Arr(take items))
+                Ok(StepDone(emit(mut st, Arr(take items))?))
             },
         },
         EObj(pairs) => {
-            eval_obj_pairs_rec(prog, pairs, 0, obj_empty(), input, env, mut st, emit)
+            let fl = eval_obj_pairs_rec(prog, pairs, 0, obj_empty(), input, env, mut st, emit)?
+            Ok(StepDone(take fl))
         },
         EIf(cond, then_br, elifs, else_br) => {
-            eval_if_chain(prog, cond, then_br, elifs, 0, else_br, input, env, mut st, emit)
+            if is_single_expr(prog, cond) {
+                let cv = match eval_single_opt(prog, cond, input, env, mut st)? {
+                    Some(take v) => take v,
+                    None => return Ok(StepDone(FlowNext)),
+                }
+                if val_truthy(cv) {
+                    return Ok(StepJump(then_br, env, None))
+                }
+                let mut ei = 0u64
+                let en = list.len(elifs)
+                while ei < en {
+                    if !is_single_expr(prog, elifs[ei].cond) {
+                        let fl = eval_if_chain(
+                            prog,
+                            elifs[ei].cond,
+                            elifs[ei].then_br,
+                            elifs,
+                            ei + 1,
+                            else_br,
+                            input,
+                            env,
+                            mut st,
+                            emit,
+                        )?
+                        return Ok(StepDone(take fl))
+                    }
+                    let ecv = match eval_single_opt(prog, elifs[ei].cond, input, env, mut st)? {
+                        Some(take v) => take v,
+                        None => return Ok(StepDone(FlowNext)),
+                    }
+                    if val_truthy(ecv) {
+                        return Ok(StepJump(elifs[ei].then_br, env, None))
+                    }
+                    ei += 1
+                }
+                return match else_br {
+                    Some(eid) => Ok(StepJump(eid, env, None)),
+                    None => Ok(StepDone(emit(mut st, val_clone(input))?)),
+                }
+            }
+            let fl = eval_if_chain(
+                prog,
+                cond,
+                then_br,
+                elifs,
+                0,
+                else_br,
+                input,
+                env,
+                mut st,
+                emit,
+            )?
+            Ok(StepDone(take fl))
         },
         ETry(body, handler) => {
             match eval_expr(prog, body, input, env, mut st, emit) {
-                Ok(fl) => Ok(fl),
+                Ok(fl) => Ok(StepDone(take fl)),
                 Error(RuntimeErr(take ev)) => match handler {
-                    Some(h) => eval_expr(prog, h, ev, env, mut st, emit),
-                    None => Ok(FlowNext),
+                    Some(h) => Ok(StepJump(h, env, Some(take ev))),
+                    None => Ok(StepDone(FlowNext)),
                 },
                 Error(take e) => Error(take e),
             }
         },
         EReduce(gen, pat, init, upd) => {
             let mut acc = eval_single(prog, init, input, env, mut st)?
+            let own_upd = can_own_input(prog, upd)
             let fl = eval_expr(
                 prog,
                 gen,
@@ -1603,17 +2330,38 @@ fn eval_expr_inner(
                     let saved_funcs = list.len(st.funcs)
                     let new_env = bind_pattern(prog, pat, item, input, env, mut st)?
                     let mut next_acc: Option[Value] = None
-                    let res = eval_expr(
-                        prog,
-                        upd,
-                        acc,
-                        new_env,
-                        mut st,
-                        scoped fn(mut st: EvalState, take nv: Value) -> Result[Flow, EvalError] {
-                            next_acc = Some(take nv)
-                            Ok(FlowNext)
-                        },
-                    )
+                    let res = if own_upd {
+                        let prev_acc = replace(mut acc, Null)
+                        eval_expr_owned(
+                            prog,
+                            upd,
+                            take prev_acc,
+                            new_env,
+                            mut st,
+                            scoped fn(
+                                mut st: EvalState,
+                                take nv: Value,
+                            ) -> Result[Flow, EvalError] {
+                                next_acc = Some(take nv)
+                                Ok(FlowNext)
+                            },
+                        )
+                    } else {
+                        eval_expr(
+                            prog,
+                            upd,
+                            acc,
+                            new_env,
+                            mut st,
+                            scoped fn(
+                                mut st: EvalState,
+                                take nv: Value,
+                            ) -> Result[Flow, EvalError] {
+                                next_acc = Some(take nv)
+                                Ok(FlowNext)
+                            },
+                        )
+                    }
                     list.truncate(mut st.vars, saved_vars)
                     list.truncate(mut st.funcs, saved_funcs)
                     let ufl = res?
@@ -1624,9 +2372,9 @@ fn eval_expr_inner(
                 },
             )?
             if fl != FlowNext {
-                return Ok(fl)
+                return Ok(StepDone(take fl))
             }
-            emit(mut st, take acc)
+            Ok(StepDone(emit(mut st, take acc)?))
         },
         EForeach(gen, pat, init, upd, extract) => {
             let init_vals = eval_collect(prog, init, input, env, mut st)?
@@ -1680,27 +2428,26 @@ fn eval_expr_inner(
                     },
                 )?
                 if fl != FlowNext {
-                    return Ok(fl)
+                    return Ok(StepDone(take fl))
                 }
             }
-            Ok(FlowNext)
+            Ok(StepDone(FlowNext))
         },
         ELabel(lname, body) => {
-            match eval_expr(prog, body, input, env, mut st, emit)? {
+            let fl = match eval_expr(prog, body, input, env, mut st, emit)? {
                 FlowBreak(bname) => {
                     if bname == lname {
-                        Ok(FlowNext)
+                        FlowNext
                     } else {
-                        Ok(FlowBreak(clone(bname)))
+                        FlowBreak(clone(bname))
                     }
                 },
-                other => Ok(take other),
+                other => take other,
             }
+            Ok(StepDone(take fl))
         },
-        EBreak(lname) => Ok(FlowBreak(clone(lname))),
+        EBreak(lname) => Ok(StepDone(FlowBreak(clone(lname)))),
         EDefs(defs, body) => {
-            let saved_funcs = list.len(st.funcs)
-            let saved_vars = list.len(st.vars)
             let mut cur_env = env
             for i in 0u64 .. list.len(defs) {
                 cur_env = env_bind_func(
@@ -1714,10 +2461,7 @@ fn eval_expr_inner(
                     true,
                 )
             }
-            let res = eval_expr(prog, body, input, cur_env, mut st, emit)
-            list.truncate(mut st.funcs, saved_funcs)
-            list.truncate(mut st.vars, saved_vars)
-            res
+            Ok(StepJump(body, cur_env, None))
         },
         ECall(name, args) => {
             let arity = list.len(args)
@@ -1725,7 +2469,90 @@ fn eval_expr_inner(
                 let fbody = st.funcs[fidx].closure.body
                 let fenv = st.funcs[fidx].closure.env
                 let fparams = clone_func_params(st.funcs[fidx].closure.params)
-                return call_user_func_args(
+                if arity == 0 {
+                    if fenv.var_head <= entry_vars && fenv.func_head <= entry_funcs {
+                        list.truncate(mut st.vars, entry_vars)
+                        list.truncate(mut st.funcs, entry_funcs)
+                    }
+                    return Ok(StepJump(fbody, fenv, None))
+                }
+                let mut all_val_params = true
+                for i in 0u64 .. arity {
+                    if !fparams[i].is_value {
+                        all_val_params = false
+                        break
+                    }
+                }
+                if all_val_params {
+                    let mut single_vals: List[Value] = list.with_capacity(arity)
+                    for i in 0u64 .. arity {
+                        let mut vs = eval_collect(prog, args[i], input, env, mut st)?
+                        let vn = list.len(vs)
+                        if vn == 0 {
+                            return Ok(StepDone(FlowNext))
+                        }
+                        if vn > 1 {
+                            let saved_v = list.len(st.vars)
+                            let saved_f = list.len(st.funcs)
+                            let mut base_env = fenv
+                            for prev_i in 0u64 .. i {
+                                let pv = replace(mut single_vals[prev_i], Null)
+                                base_env = env_bind_var(
+                                    mut st,
+                                    base_env,
+                                    clone(fparams[prev_i].name),
+                                    take pv,
+                                )
+                            }
+                            for vi in 0u64 .. vn {
+                                let loop_v = list.len(st.vars)
+                                let loop_f = list.len(st.funcs)
+                                let cur_v = replace(mut vs[vi], Null)
+                                let next_env = env_bind_var(
+                                    mut st,
+                                    base_env,
+                                    clone(fparams[i].name),
+                                    take cur_v,
+                                )
+                                let res = call_user_func_args(
+                                    prog,
+                                    fbody,
+                                    fparams,
+                                    args,
+                                    i + 1,
+                                    next_env,
+                                    env,
+                                    input,
+                                    mut st,
+                                    emit,
+                                )
+                                list.truncate(mut st.vars, loop_v)
+                                list.truncate(mut st.funcs, loop_f)
+                                let fl = res?
+                                if fl != FlowNext {
+                                    list.truncate(mut st.vars, saved_v)
+                                    list.truncate(mut st.funcs, saved_f)
+                                    return Ok(StepDone(take fl))
+                                }
+                            }
+                            list.truncate(mut st.vars, saved_v)
+                            list.truncate(mut st.funcs, saved_f)
+                            return Ok(StepDone(FlowNext))
+                        }
+                        list.push(mut single_vals, replace(mut vs[0], Null))
+                    }
+                    if fenv.var_head <= entry_vars && fenv.func_head <= entry_funcs {
+                        list.truncate(mut st.vars, entry_vars)
+                        list.truncate(mut st.funcs, entry_funcs)
+                    }
+                    let mut next_env = fenv
+                    for i in 0u64 .. arity {
+                        let av = replace(mut single_vals[i], Null)
+                        next_env = env_bind_var(mut st, next_env, clone(fparams[i].name), take av)
+                    }
+                    return Ok(StepJump(fbody, next_env, None))
+                }
+                let fl = call_user_func_args(
                     prog,
                     fbody,
                     fparams,
@@ -1736,9 +2563,11 @@ fn eval_expr_inner(
                     input,
                     mut st,
                     emit,
-                )
+                )?
+                return Ok(StepDone(take fl))
             }
-            eval_builtin(prog, name, args, input, env, mut st, emit)
+            let fl = eval_builtin(prog, name, args, input, env, mut st, emit)?
+            Ok(StepDone(take fl))
         },
     }
 }

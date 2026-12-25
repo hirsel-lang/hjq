@@ -299,31 +299,55 @@ fn eval_recurse_custom(
     mut st: EvalState,
     emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
 ) -> Result[Flow, EvalError] {
-    let fl = emit(mut st, val_clone(v))?
-    if fl != FlowNext {
-        return Ok(fl)
-    }
-    let nexts = match eval_collect(prog, f_expr, v, env, mut st) {
-        Ok(take xs) => take xs,
-        Error(RuntimeErr(_)) => return Ok(FlowNext),
-        Error(take e) => return Error(take e),
-    }
-    for i in 0u64 .. list.len(nexts) {
-        let keep = match cond_opt {
-            Some(ce) => {
-                let cv = eval_single(prog, ce, nexts[i], env, mut st)?
-                val_truthy(cv)
-            },
-            None => true,
+    let mut cur = val_clone(v)
+    loop {
+        let fl = emit(mut st, val_clone(cur))?
+        if fl != FlowNext {
+            return Ok(fl)
         }
-        if keep {
-            let rfl = eval_recurse_custom(prog, f_expr, cond_opt, nexts[i], env, mut st, emit)?
-            if rfl != FlowNext {
-                return Ok(rfl)
+        let mut nexts = match eval_collect(prog, f_expr, cur, env, mut st) {
+            Ok(take xs) => take xs,
+            Error(RuntimeErr(_)) => return Ok(FlowNext),
+            Error(take e) => return Error(take e),
+        }
+        let n = list.len(nexts)
+        if n == 0 {
+            return Ok(FlowNext)
+        }
+        if n == 1 {
+            let keep = match cond_opt {
+                Some(ce) => {
+                    let cv = eval_single(prog, ce, nexts[0], env, mut st)?
+                    val_truthy(cv)
+                },
+                None => true,
+            }
+            if keep {
+                let Some(take nxt) = list.pop(mut nexts) else {
+                    return Ok(FlowNext)
+                }
+                cur = take nxt
+                continue
+            }
+            return Ok(FlowNext)
+        }
+        for i in 0u64 .. n {
+            let keep = match cond_opt {
+                Some(ce) => {
+                    let cv = eval_single(prog, ce, nexts[i], env, mut st)?
+                    val_truthy(cv)
+                },
+                None => true,
+            }
+            if keep {
+                let rfl = eval_recurse_custom(prog, f_expr, cond_opt, nexts[i], env, mut st, emit)?
+                if rfl != FlowNext {
+                    return Ok(rfl)
+                }
             }
         }
+        return Ok(FlowNext)
     }
-    Ok(FlowNext)
 }
 
 fn emit_all_paths(
@@ -441,24 +465,30 @@ fn emit_combinations_rec(
     Ok(FlowNext)
 }
 
-fn sort_keyed_indices(keys: List[Value]) -> List[u64] {
+fn sort_keyed_indices(keys: List[Value]) -> Result[List[u64], EvalError] {
     let n = list.len(keys)
     let mut idxs: List[u64] = list.with_capacity(n)
     for i in 0u64 .. n {
         list.push(mut idxs, i)
     }
+    let mut cmp_too_deep = false
     list.sort(
         mut idxs,
         scoped fn(ai: u64, bi: u64) -> Order {
-            let c = val_cmp(keys[ai], keys[bi])
-            if c == Equal {
-                order.cmp(ai, bi)
-            } else {
-                c
+            match val_cmp_checked(keys[ai], keys[bi]) {
+                Ok(Equal) => order.cmp(ai, bi),
+                Ok(c) => c,
+                Error(_) => {
+                    cmp_too_deep = true
+                    Equal
+                },
             }
         },
     )
-    take idxs
+    if cmp_too_deep {
+        return Error(runtime_err("Comparison too deep"))
+    }
+    Ok(take idxs)
 }
 
 fn compute_sort_keys(
@@ -1030,9 +1060,8 @@ pub fn eval_builtin(
         }
         let mut acc = Null
         for i in 0u64 .. list.len(xs) {
-            acc = match val_add(acc, xs[i]) {
-                Ok(take v) => take v,
-                Error(take msg) => return Error(runtime_err(msg)),
+            if let Error(take msg) = val_add_into(mut acc, xs[i]) {
+                return Error(runtime_err(msg))
             }
         }
         return emit(mut st, take acc)
@@ -1046,9 +1075,8 @@ pub fn eval_builtin(
             env,
             mut st,
             scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
-                acc = match val_add(acc, v) {
-                    Ok(take nv) => take nv,
-                    Error(take msg) => return Error(runtime_err(msg)),
+                if let Error(take msg) = val_add_take(mut acc, take v) {
+                    return Error(runtime_err(msg))
                 }
                 Ok(FlowNext)
             },
@@ -1262,12 +1290,22 @@ pub fn eval_builtin(
             ))
         }
         let mut out = val_clone_list(xs)
+        let mut cmp_too_deep = false
         list.sort(
             mut out,
             scoped fn(a: Value, b: Value) -> Order {
-                val_cmp(a, b)
+                match val_cmp_checked(a, b) {
+                    Ok(c) => c,
+                    Error(_) => {
+                        cmp_too_deep = true
+                        Equal
+                    },
+                }
             },
         )
+        if cmp_too_deep {
+            return Error(runtime_err("Comparison too deep"))
+        }
         return emit(mut st, Arr(take out))
     }
     if name == "sort_by" && arity == 1 {
@@ -1277,7 +1315,7 @@ pub fn eval_builtin(
             ))
         }
         let keys = compute_sort_keys(prog, args[0], xs, env, mut st)?
-        let idxs = sort_keyed_indices(keys)
+        let idxs = sort_keyed_indices(keys)?
         let mut out: List[Value] = list.with_capacity(list.len(idxs))
         for i in 0u64 .. list.len(idxs) {
             list.push(mut out, val_clone(xs[idxs[i]]))
@@ -1295,12 +1333,16 @@ pub fn eval_builtin(
             return emit(mut st, Arr(list.new()))
         }
         let keys = compute_sort_keys(prog, args[0], xs, env, mut st)?
-        let idxs = sort_keyed_indices(keys)
+        let idxs = sort_keyed_indices(keys)?
         let mut groups: List[Value] = list.new()
         let mut cur_group: List[Value] = list.new()
         list.push(mut cur_group, val_clone(xs[idxs[0]]))
         for i in 1u64 .. n {
-            if val_eq(keys[idxs[i]], keys[idxs[i - 1]]) {
+            let eq = match val_eq_checked(keys[idxs[i]], keys[idxs[i - 1]]) {
+                Ok(b) => b,
+                Error(take msg) => return Error(runtime_err(msg)),
+            }
+            if eq {
                 list.push(mut cur_group, val_clone(xs[idxs[i]]))
             } else {
                 list.push(mut groups, Arr(take cur_group))
@@ -1322,16 +1364,30 @@ pub fn eval_builtin(
             return emit(mut st, Arr(list.new()))
         }
         let mut sorted = val_clone_list(xs)
+        let mut cmp_too_deep = false
         list.sort(
             mut sorted,
             scoped fn(a: Value, b: Value) -> Order {
-                val_cmp(a, b)
+                match val_cmp_checked(a, b) {
+                    Ok(c) => c,
+                    Error(_) => {
+                        cmp_too_deep = true
+                        Equal
+                    },
+                }
             },
         )
+        if cmp_too_deep {
+            return Error(runtime_err("Comparison too deep"))
+        }
         let mut out: List[Value] = list.new()
         list.push(mut out, val_clone(sorted[0]))
         for i in 1u64 .. n {
-            if val_cmp(sorted[i], sorted[i - 1]) != Equal {
+            let c = match val_cmp_checked(sorted[i], sorted[i - 1]) {
+                Ok(o) => o,
+                Error(take msg) => return Error(runtime_err(msg)),
+            }
+            if c != Equal {
                 list.push(mut out, val_clone(sorted[i]))
             }
         }
@@ -1348,11 +1404,15 @@ pub fn eval_builtin(
             return emit(mut st, Arr(list.new()))
         }
         let keys = compute_sort_keys(prog, args[0], xs, env, mut st)?
-        let idxs = sort_keyed_indices(keys)
+        let idxs = sort_keyed_indices(keys)?
         let mut out: List[Value] = list.new()
         list.push(mut out, val_clone(xs[idxs[0]]))
         for i in 1u64 .. n {
-            if val_cmp(keys[idxs[i]], keys[idxs[i - 1]]) != Equal {
+            let c = match val_cmp_checked(keys[idxs[i]], keys[idxs[i - 1]]) {
+                Ok(o) => o,
+                Error(take msg) => return Error(runtime_err(msg)),
+            }
+            if c != Equal {
                 list.push(mut out, val_clone(xs[idxs[i]]))
             }
         }
@@ -1367,7 +1427,11 @@ pub fn eval_builtin(
         }
         let mut best = 0u64
         for i in 1u64 .. list.len(xs) {
-            if val_cmp(xs[i], xs[best]) == Less {
+            let c = match val_cmp_checked(xs[i], xs[best]) {
+                Ok(o) => o,
+                Error(take msg) => return Error(runtime_err(msg)),
+            }
+            if c == Less {
                 best = i
             }
         }
@@ -1383,7 +1447,11 @@ pub fn eval_builtin(
         let keys = compute_sort_keys(prog, args[0], xs, env, mut st)?
         let mut best = 0u64
         for i in 1u64 .. list.len(xs) {
-            if val_cmp(keys[i], keys[best]) == Less {
+            let c = match val_cmp_checked(keys[i], keys[best]) {
+                Ok(o) => o,
+                Error(take msg) => return Error(runtime_err(msg)),
+            }
+            if c == Less {
                 best = i
             }
         }
@@ -1398,7 +1466,11 @@ pub fn eval_builtin(
         }
         let mut best = 0u64
         for i in 1u64 .. list.len(xs) {
-            if val_cmp(xs[i], xs[best]) == Greater {
+            let c = match val_cmp_checked(xs[i], xs[best]) {
+                Ok(o) => o,
+                Error(take msg) => return Error(runtime_err(msg)),
+            }
+            if c == Greater {
                 best = i
             }
         }
@@ -1414,7 +1486,11 @@ pub fn eval_builtin(
         let keys = compute_sort_keys(prog, args[0], xs, env, mut st)?
         let mut best = 0u64
         for i in 1u64 .. list.len(xs) {
-            if val_cmp(keys[i], keys[best]) == Greater {
+            let c = match val_cmp_checked(keys[i], keys[best]) {
+                Ok(o) => o,
+                Error(take msg) => return Error(runtime_err(msg)),
+            }
+            if c == Greater {
                 best = i
             }
         }
@@ -1433,7 +1509,11 @@ pub fn eval_builtin(
             let mut found: Option[u64] = None
             while lo < hi {
                 let mid = lo + (hi - lo) / 2
-                match val_cmp(xs[mid], targets[ti]) {
+                let c = match val_cmp_checked(xs[mid], targets[ti]) {
+                    Ok(o) => o,
+                    Error(take msg) => return Error(runtime_err(msg)),
+                }
+                match c {
                     Equal => {
                         found = Some(mid)
                         break

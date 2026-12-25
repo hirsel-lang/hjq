@@ -188,48 +188,81 @@ pub fn f64_is_neg_zero(x: f64) -> bool noalloc {
     float.to_bits64(x) == 0x8000000000000000u64
 }
 
+const MAX_VALUE_DEPTH: u64 = 10000
+
 pub fn val_eq(a: Value, b: Value) -> bool {
-    match (a, b) {
-        (Null, Null) => true,
-        (Bool(x), Bool(y)) => x == y,
-        (Num(x), Num(y)) => {
-            if float.is_nan(x) || float.is_nan(y) {
-                false
-            } else {
-                float.eq(x, y)
-            }
+    match val_eq_depth(a, b, 0) {
+        Ok(eq) => eq,
+        Error(_) => false,
+    }
+}
+
+pub fn val_eq_checked(a: Value, b: Value) -> Result[bool, String] {
+    val_eq_depth(a, b, 0)
+}
+
+fn val_eq_depth(a: Value, b: Value, depth: u64) -> Result[bool, String] {
+    if depth > MAX_VALUE_DEPTH {
+        return Error("Equality check too deep")
+    }
+    match view a {
+        Null => match view b {
+            Null => Ok(true),
+            _ => Ok(false),
         },
-        (Str(x), Str(y)) => x == y,
-        (Arr(xs), Arr(ys)) => {
-            let n = list.len(xs)
-            if n != list.len(ys) {
-                return false
-            }
-            for i in 0u64 .. n {
-                if !val_eq(xs[i], ys[i]) {
-                    return false
+        Bool(x) => match view b {
+            Bool(y) => Ok(x == y),
+            _ => Ok(false),
+        },
+        Num(x) => match view b {
+            Num(y) => {
+                if float.is_nan(x) || float.is_nan(y) {
+                    Ok(false)
+                } else {
+                    Ok(float.eq(x, y))
                 }
-            }
-            true
+            },
+            _ => Ok(false),
         },
-        (Obj(ox), Obj(oy)) => {
-            let n = list.len(ox.entries)
-            if n != list.len(oy.entries) {
-                return false
-            }
-            for i in 0u64 .. n {
-                match obj_find(oy, ox.entries[i].key) {
-                    Some(j) => {
-                        if !val_eq(ox.entries[i].val, oy.entries[j].val) {
-                            return false
-                        }
-                    },
-                    None => return false,
+        Str(x) => match view b {
+            Str(y) => Ok(x == y),
+            _ => Ok(false),
+        },
+        Arr(xs) => match view b {
+            Arr(ys) => {
+                let n = list.len(xs)
+                if n != list.len(ys) {
+                    return Ok(false)
                 }
-            }
-            true
+                for i in 0u64 .. n {
+                    if !val_eq_depth(xs[i], ys[i], depth + 1)? {
+                        return Ok(false)
+                    }
+                }
+                Ok(true)
+            },
+            _ => Ok(false),
         },
-        _ => false,
+        Obj(ox) => match view b {
+            Obj(oy) => {
+                let n = list.len(ox.entries)
+                if n != list.len(oy.entries) {
+                    return Ok(false)
+                }
+                for i in 0u64 .. n {
+                    match obj_find(oy, ox.entries[i].key) {
+                        Some(j) => {
+                            if !val_eq_depth(ox.entries[i].val, oy.entries[j].val, depth + 1)? {
+                                return Ok(false)
+                            }
+                        },
+                        None => return Ok(false),
+                    }
+                }
+                Ok(true)
+            },
+            _ => Ok(false),
+        },
     }
 }
 
@@ -252,131 +285,189 @@ pub fn obj_sorted_indices(o: ObjData) -> List[u64] {
 }
 
 pub fn val_cmp(a: Value, b: Value) -> Order {
+    match val_cmp_depth(a, b, 0) {
+        Ok(o) => o,
+        Error(_) => Equal,
+    }
+}
+
+pub fn val_cmp_checked(a: Value, b: Value) -> Result[Order, String] {
+    val_cmp_depth(a, b, 0)
+}
+
+pub fn val_cmp_checked_at(a: Value, b: Value, depth: u64) -> Result[Order, String] {
+    val_cmp_depth(a, b, depth)
+}
+
+fn val_cmp_depth(a: Value, b: Value, depth: u64) -> Result[Order, String] {
+    if depth > MAX_VALUE_DEPTH {
+        return Error("Comparison too deep")
+    }
     let ra = type_rank(a)
     let rb = type_rank(b)
     if ra != rb {
-        return order.cmp(ra, rb)
+        return Ok(order.cmp(ra, rb))
     }
-    match (a, b) {
-        (Null, Null) => Equal,
-        (Bool(_), Bool(_)) => Equal,
-        (Num(x), Num(y)) => {
-            let nx = float.is_nan(x)
-            let ny = float.is_nan(y)
-            if nx && ny {
-                Equal
-            } else if nx {
-                Less
-            } else if ny {
-                Greater
-            } else if float.lt(x, y) {
-                Less
-            } else if float.gt(x, y) {
-                Greater
-            } else {
-                Equal
-            }
-        },
-        (Str(x), Str(y)) => list.compare_bytes(string.as_bytes(x), string.as_bytes(y)),
-        (Arr(xs), Arr(ys)) => {
-            let nx = list.len(xs)
-            let ny = list.len(ys)
-            let m = if nx < ny {
-                nx
-            } else {
-                ny
-            }
-            for i in 0u64 .. m {
-                let c = val_cmp(xs[i], ys[i])
-                if c != Equal {
-                    return c
+    match view a {
+        Null => Ok(Equal),
+        Bool(_) => Ok(Equal),
+        Num(x) => match view b {
+            Num(y) => {
+                let nx = float.is_nan(x)
+                let ny = float.is_nan(y)
+                if nx && ny {
+                    Ok(Equal)
+                } else if nx {
+                    Ok(Less)
+                } else if ny {
+                    Ok(Greater)
+                } else if float.lt(x, y) {
+                    Ok(Less)
+                } else if float.gt(x, y) {
+                    Ok(Greater)
+                } else {
+                    Ok(Equal)
                 }
-            }
-            order.cmp(nx, ny)
+            },
+            _ => Ok(Equal),
         },
-        (Obj(ox), Obj(oy)) => {
-            let kx = obj_sorted_indices(ox)
-            let ky = obj_sorted_indices(oy)
-            let nx = list.len(kx)
-            let ny = list.len(ky)
-            let m = if nx < ny {
-                nx
-            } else {
-                ny
-            }
-            for i in 0u64 .. m {
-                let c = list.compare_bytes(
-                    string.as_bytes(ox.entries[kx[i]].key),
-                    string.as_bytes(oy.entries[ky[i]].key),
-                )
-                if c != Equal {
-                    return c
-                }
-            }
-            if nx != ny {
-                return order.cmp(nx, ny)
-            }
-            for i in 0u64 .. nx {
-                let c = val_cmp(ox.entries[kx[i]].val, oy.entries[ky[i]].val)
-                if c != Equal {
-                    return c
-                }
-            }
-            Equal
+        Str(x) => match view b {
+            Str(y) => Ok(list.compare_bytes(string.as_bytes(x), string.as_bytes(y))),
+            _ => Ok(Equal),
         },
-        _ => Equal,
+        Arr(xs) => match view b {
+            Arr(ys) => {
+                let nx = list.len(xs)
+                let ny = list.len(ys)
+                let m = if nx < ny {
+                    nx
+                } else {
+                    ny
+                }
+                for i in 0u64 .. m {
+                    let c = val_cmp_depth(xs[i], ys[i], depth + 1)?
+                    if c != Equal {
+                        return Ok(c)
+                    }
+                }
+                Ok(order.cmp(nx, ny))
+            },
+            _ => Ok(Equal),
+        },
+        Obj(ox) => match view b {
+            Obj(oy) => {
+                let kx = obj_sorted_indices(ox)
+                let ky = obj_sorted_indices(oy)
+                let nx = list.len(kx)
+                let ny = list.len(ky)
+                let m = if nx < ny {
+                    nx
+                } else {
+                    ny
+                }
+                for i in 0u64 .. m {
+                    let c = list.compare_bytes(
+                        string.as_bytes(ox.entries[kx[i]].key),
+                        string.as_bytes(oy.entries[ky[i]].key),
+                    )
+                    if c != Equal {
+                        return Ok(c)
+                    }
+                }
+                if nx != ny {
+                    return Ok(order.cmp(nx, ny))
+                }
+                for i in 0u64 .. nx {
+                    let c = val_cmp_depth(ox.entries[kx[i]].val, oy.entries[ky[i]].val, depth + 1)?
+                    if c != Equal {
+                        return Ok(c)
+                    }
+                }
+                Ok(Equal)
+            },
+            _ => Ok(Equal),
+        },
     }
 }
 
 pub fn val_contains(a: Value, b: Value) -> Result[bool, String] {
-    match (a, b) {
-        (Null, Null) => Ok(true),
-        (Bool(x), Bool(y)) => Ok(x == y),
-        (Num(x), Num(y)) => {
-            if float.is_nan(x) || float.is_nan(y) {
-                Ok(false)
-            } else {
-                Ok(float.eq(x, y))
-            }
+    val_contains_depth(a, b, 0)
+}
+
+fn val_contains_depth(a: Value, b: Value, depth: u64) -> Result[bool, String] {
+    if depth > MAX_VALUE_DEPTH {
+        return Error("Containment check too deep")
+    }
+    match view a {
+        Null => match view b {
+            Null => return Ok(true),
+            _ => {},
         },
-        (Str(x), Str(y)) => Ok(string.contains(x, y)),
-        (Arr(xs), Arr(ys)) => {
-            let ny = list.len(ys)
-            let nx = list.len(xs)
-            for j in 0u64 .. ny {
-                let mut found = false
-                for i in 0u64 .. nx {
-                    if val_type_name(xs[i]) == val_type_name(ys[j]) {
-                        if val_contains(xs[i], ys[j])? {
-                            found = true
-                            break
+        Bool(x) => match view b {
+            Bool(y) => return Ok(x == y),
+            _ => {},
+        },
+        Num(x) => match view b {
+            Num(y) => {
+                if float.is_nan(x) || float.is_nan(y) {
+                    return Ok(false)
+                } else {
+                    return Ok(float.eq(x, y))
+                }
+            },
+            _ => {},
+        },
+        Str(x) => match view b {
+            Str(y) => return Ok(string.contains(x, y)),
+            _ => {},
+        },
+        Arr(xs) => match view b {
+            Arr(ys) => {
+                let ny = list.len(ys)
+                let nx = list.len(xs)
+                for j in 0u64 .. ny {
+                    let mut found = false
+                    for i in 0u64 .. nx {
+                        if val_type_name(xs[i]) == val_type_name(ys[j]) {
+                            if val_contains_depth(xs[i], ys[j], depth + 1)? {
+                                found = true
+                                break
+                            }
                         }
                     }
+                    if !found {
+                        return Ok(false)
+                    }
                 }
-                if !found {
-                    return Ok(false)
-                }
-            }
-            Ok(true)
+                return Ok(true)
+            },
+            _ => {},
         },
-        (Obj(ox), Obj(oy)) => {
-            let ny = list.len(oy.entries)
-            for j in 0u64 .. ny {
-                match obj_find(ox, oy.entries[j].key) {
-                    Some(i) => {
-                        if !val_contains(ox.entries[i].val, oy.entries[j].val)? {
-                            return Ok(false)
-                        }
-                    },
-                    None => return Ok(false),
+        Obj(ox) => match view b {
+            Obj(oy) => {
+                let ny = list.len(oy.entries)
+                for j in 0u64 .. ny {
+                    match obj_find(ox, oy.entries[j].key) {
+                        Some(i) => {
+                            if !val_contains_depth(
+                                ox.entries[i].val,
+                                oy.entries[j].val,
+                                depth + 1,
+                            )? {
+                                return Ok(false)
+                            }
+                        },
+                        None => return Ok(false),
+                    }
                 }
-            }
-            Ok(true)
+                return Ok(true)
+            },
+            _ => {},
         },
-        _ => Error(
-            "\(val_type_name(a)) (\(val_preview(a))) and \(val_type_name(b)) (\(val_preview(b))) cannot have their containment checked",
-        ),
     }
+    Error(
+        "\(val_type_name(a)) (\(val_preview(a))) and \(val_type_name(b)) (\(val_preview(b))) cannot have their containment checked",
+    )
 }
 
 pub fn val_preview(v: Value) -> String {
@@ -391,33 +482,123 @@ pub fn val_preview(v: Value) -> String {
     }
 }
 
-pub fn obj_merge_shallow(a: ObjData, b: ObjData) -> ObjData {
-    let mut out = obj_clone(a)
+pub fn obj_merge_shallow_into(mut out: ObjData, b: ObjData) {
     let n = list.len(b.entries)
     for i in 0u64 .. n {
         obj_set(mut out, clone(b.entries[i].key), val_clone(b.entries[i].val))
     }
+}
+
+pub fn obj_merge_shallow(a: ObjData, b: ObjData) -> ObjData {
+    let mut out = obj_clone(a)
+    obj_merge_shallow_into(mut out, b)
     take out
 }
 
-pub fn obj_merge_recursive(a: ObjData, b: ObjData) -> ObjData {
-    let mut out = obj_clone(a)
-    let n = list.len(b.entries)
-    for i in 0u64 .. n {
-        let k = b.entries[i].key
-        let bv = b.entries[i].val
-        match obj_find(out, k) {
-            Some(pos) => {
-                let merged = match (view out.entries[pos].val, view bv) {
-                    (Obj(oa), Obj(ob)) => Obj(obj_merge_recursive(oa, ob)),
-                    (_, v) => val_clone(v),
+pub fn obj_merge_recursive(a: ObjData, b: ObjData) -> Result[ObjData, String] {
+    obj_merge_recursive_depth(a, b, 0)
+}
+
+fn obj_merge_recursive_depth(a: ObjData, b: ObjData, depth: u64) -> Result[ObjData, String] {
+    if depth > MAX_VALUE_DEPTH {
+        return Error("Object merge too deep")
+    }
+    let na = list.len(a.entries)
+    let nb = list.len(b.entries)
+    let mut out = obj_with_capacity(na + nb)
+    for i in 0u64 .. na {
+        let k = a.entries[i].key
+        match obj_find(b, k) {
+            Some(bpos) => {
+                let merged = match view a.entries[i].val {
+                    Obj(oa) => match view b.entries[bpos].val {
+                        Obj(ob) => Obj(obj_merge_recursive_depth(oa, ob, depth + 1)?),
+                        _ => val_clone(b.entries[bpos].val),
+                    },
+                    _ => val_clone(b.entries[bpos].val),
                 }
-                out.entries[pos].val = take merged
+                obj_set(mut out, clone(k), take merged)
             },
-            None => obj_set(mut out, clone(k), val_clone(bv)),
+            None => obj_set(mut out, clone(k), val_clone(a.entries[i].val)),
         }
     }
-    take out
+    for j in 0u64 .. nb {
+        let k = b.entries[j].key
+        if !obj_has(a, k) {
+            obj_set(mut out, clone(k), val_clone(b.entries[j].val))
+        }
+    }
+    Ok(take out)
+}
+
+pub fn val_add_into(mut acc: Value, b: Value) -> Result[(), String] {
+    if let Null = view b {
+        return Ok(())
+    }
+    match view acc {
+        Null => {
+            acc = val_clone(b)
+            return Ok(())
+        },
+        Num(x) => {
+            if let Num(y) = view b {
+                acc = Num(x + y)
+                return Ok(())
+            }
+        },
+        Str(_) => {
+            if let Str(y) = view b {
+                let prev = replace(mut acc, Null)
+                let Str(take sx) = take prev else {
+                    return Ok(())
+                }
+                let mut out = take sx
+                string.push(mut out, y)
+                acc = Str(take out)
+                return Ok(())
+            }
+        },
+        Arr(_) => {
+            if let Arr(ys) = view b {
+                let prev = replace(mut acc, Null)
+                let Arr(take xs) = take prev else {
+                    return Ok(())
+                }
+                let mut out = take xs
+                let m = list.len(ys)
+                list.reserve(mut out, m)
+                for i in 0u64 .. m {
+                    list.push(mut out, val_clone(ys[i]))
+                }
+                acc = Arr(take out)
+                return Ok(())
+            }
+        },
+        Obj(_) => {
+            if let Obj(oy) = view b {
+                let prev = replace(mut acc, Null)
+                let Obj(take ox) = take prev else {
+                    return Ok(())
+                }
+                let mut out = take ox
+                obj_merge_shallow_into(mut out, oy)
+                acc = Obj(take out)
+                return Ok(())
+            }
+        },
+        _ => {},
+    }
+    Error(
+        "\(val_type_name(acc)) (\(val_preview(acc))) and \(val_type_name(b)) (\(val_preview(b))) cannot be added",
+    )
+}
+
+pub fn val_add_take(mut acc: Value, take b: Value) -> Result[(), String] {
+    if let Null = view acc {
+        acc = take b
+        return Ok(())
+    }
+    val_add_into(mut acc, b)
 }
 
 pub fn val_add(a: Value, b: Value) -> Result[Value, String] {
@@ -473,40 +654,43 @@ pub fn val_sub(a: Value, b: Value) -> Result[Value, String] {
     }
 }
 
-fn repeat_str(s: String, n: f64) -> Value {
+fn repeat_str(s: String, n: f64) -> Result[Value, String] {
     if float.is_nan(n) || float.le(n, 0.0) {
         if float.is_nan(n) || float.lt(n, 0.0) {
-            return Null
+            return Ok(Null)
         }
-        return Str(string.new())
+        return Ok(Str(string.new()))
     }
     if !float.is_finite(n) {
-        return Str(string.new())
+        return Error("Repeat string result too long")
     }
     let count: u64 = match f64_to_u64(float.floor(n)) {
         Ok(c) => c,
-        Error(_) => return Null,
+        Error(_) => return Error("Repeat string result too long"),
     }
     if count == 0 {
-        return Str(string.new())
+        return Ok(Str(string.new()))
     }
     let blen = string.byte_len(s)
     if blen == 0 {
-        return Str(string.new())
+        return Ok(Str(string.new()))
+    }
+    if count > 536870912u64 / blen {
+        return Error("Repeat string result too long")
     }
     let mut out = string.with_capacity(blen * count)
     for _ in 0u64 .. count {
         string.push(mut out, s)
     }
-    Str(take out)
+    Ok(Str(take out))
 }
 
 pub fn val_mul(a: Value, b: Value) -> Result[Value, String] {
     match (a, b) {
         (Num(x), Num(y)) => Ok(Num(x * y)),
-        (Str(s), Num(n)) => Ok(repeat_str(s, n)),
-        (Num(n), Str(s)) => Ok(repeat_str(s, n)),
-        (Obj(ox), Obj(oy)) => Ok(Obj(obj_merge_recursive(ox, oy))),
+        (Str(s), Num(n)) => repeat_str(s, n),
+        (Num(n), Str(s)) => repeat_str(s, n),
+        (Obj(ox), Obj(oy)) => Ok(Obj(obj_merge_recursive(ox, oy)?)),
         _ => Error(
             "\(val_type_name(a)) (\(val_preview(a))) and \(val_type_name(b)) (\(val_preview(b))) cannot be multiplied",
         ),

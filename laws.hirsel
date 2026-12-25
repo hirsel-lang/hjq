@@ -124,8 +124,101 @@ fn errors_and_compile_checks() {
     expect_compile_err("{1+2:3}")
     expect_compile_err("import \"foo\" as bar; .")
     expect_compile_err("unknown_fn_xyz")
+    expect_compile_err(". as $foo | break $foo")
+    expect_compile_err(". as [] | null")
+    expect_compile_err(". as {} | null")
+    expect_compile_err(". as $foo | [$foo, $bar]")
+    expect_compile_err(". as {(true):$foo} | $foo")
+    expect_compile_err("module (.+1); 0")
+    expect_compile_err("module []; 0")
     expect_runtime_err("1 / 0", "null")
     expect_runtime_err("1 % 0", "null")
     expect_runtime_err(".a", "42")
     expect_runtime_err("error(\"bad\")", "null")
+}
+
+@test
+fn scaling_tail_calls_and_ownership() {
+    expect_eq(
+        "def upto($max): if . < $max then ., (.+1 | upto($max)) end; . as $max | 0 | [upto($max)] | length",
+        "5000",
+        ["5001"],
+    )
+    expect_eq("[range(.) | [.]] | add | length", "2000", ["2000"])
+    expect_eq("[range(.) | {(tostring): .}] | add | length", "1000", ["1000"])
+    expect_eq("[range(.) | {(tostring): .}] | add | .[] += 1 | .[\"999\"]", "1000", ["1000"])
+    expect_eq(
+        "[range(.) | {(tostring): .}] | add | with_entries(.value += 1) | .[\"999\"]",
+        "1000",
+        ["1000"],
+    )
+    expect_eq("reduce range(.) as $x ([]; . + [$x + .[-1]]) | .[-1]", "2000", ["1999000"])
+    expect_eq("reduce range(.) as $x ([[]]; .[0] += [$x]) | .[0] | length", "2000", ["2000"])
+    expect_eq("[limit(.; 0 | recurse(.+1))] | .[-1]", "5000", ["4999"])
+    expect_eq("nth(.; 0 | recurse([., .])) | (.. | scalars) |= .+1 | flatten | add", "8", ["256"])
+}
+
+@test
+fn slices_alt_destructuring_and_depth_limits() {
+    expect_eq("[range(10)] | .[1.2:3.5]", "null", ["[1,2,3]"])
+    expect_eq("[range(10)] | .[1.5:3.5] = [\"xyz\"]", "null", ["[0,\"xyz\",4,5,6,7,8,9]"])
+    expect_eq("try (.[nan] = 9) catch .", "[]", ["\"Cannot set array element at NaN index\""])
+    expect_eq("try (.[1:2] = \"x\") catch .", "\"abc\"", ["\"Cannot update string slices\""])
+    expect_eq(
+        ".[] | . as {$a, b: [$c, {$d}]} ?// [$a, {$b}, $e] ?// $f | [$a, $b, $c, $d, $e, $f]",
+        "[{\"a\":1,\"b\":[2,{\"d\":3}]},[4,{\"b\":5},6],\"foo\"]",
+        ["[1,null,2,3,null,null]", "[4,5,null,null,6,null]", "[null,null,null,null,null,\"foo\"]"],
+    )
+    expect_eq(
+        ".[] as [$a] ?// [$b] | if $a != null then error(\"err: \\($a)\") else {$a,$b} end",
+        "[[3]]",
+        ["{\"a\":null,\"b\":3}"],
+    )
+    expect_eq("try (\"x\" * 1000000000) catch .", "null", ["\"Repeat string result too long\""])
+    expect_eq("reduce range(9999) as $_ ([]; [.]) | tojson | fromjson | flatten", "null", ["[]"])
+    expect_eq(
+        "reduce range(10000) as $_ ([]; [.]) | tojson | try (fromjson) catch . | (contains(\"<skipped: too deep>\") | not) and contains(\"Exceeds depth limit for parsing\")",
+        "null",
+        ["true"],
+    )
+    expect_eq(
+        "reduce range(10001) as $_ ([]; [.]) | tojson | contains(\"<skipped: too deep>\")",
+        "null",
+        ["true"],
+    )
+    expect_eq("setpath([range(10000) | 0]; 0) | flatten", "null", ["[0]"])
+    expect_eq("try setpath([range(10001) | 0]; 0) catch .", "null", ["\"Path too deep\""])
+    expect_eq("try getpath([range(10001) | 0]) catch .", "null", ["\"Path too deep\""])
+    expect_eq("try delpaths([[range(10001) | 0]]) catch .", "null", ["\"Path too deep\""])
+    expect_eq(
+        "try ((reduce range(10000) as $i ([]; [.])) as $x | null | delpaths([[$x], [$x]])) catch .",
+        "null",
+        ["\"Comparison too deep\""],
+    )
+    expect_eq(
+        "try (reduce range(10001) as $_ ([]; [.]) as $x | $x | contains($x)) catch .",
+        "null",
+        ["\"Containment check too deep\""],
+    )
+    expect_eq("reduce range(10000) as $_ ({}; {a: .}) as $x | $x * $x | length", "null", ["1"])
+    expect_eq(
+        "try (reduce range(10001) as $_ ({}; {a: .}) as $x | $x * $x) catch .",
+        "null",
+        ["\"Object merge too deep\""],
+    )
+    expect_eq(
+        "try ((reduce range(10001) as $_ ([]; [.])) as $x | (reduce range(10001) as $_ ([]; [.])) as $y | $x == $y) catch .",
+        "null",
+        ["\"Equality check too deep\""],
+    )
+    expect_eq(
+        "try ((reduce range(10001) as $_ ({}; {a: .})) as $x | [$x, $x] | sort) catch .",
+        "null",
+        ["\"Comparison too deep\""],
+    )
+    expect_eq(
+        "try ((reduce range(10001) as $_ ({}; {a: .})) as $x | [$x, $x] | unique) catch .",
+        "null",
+        ["\"Comparison too deep\""],
+    )
 }

@@ -238,8 +238,11 @@ fn parse_pattern_single(mut p: Parser) -> Result[u64, CompileError] {
             let _ = p_bump(mut p)
             let mut items: List[u64] = list.new()
             if let TkRBrack = p_cur(p).kind {
-                let _ = p_bump(mut p)
-                return Ok(p_add_pat(mut p, PatArr(take items)))
+                return Error(compile_err(
+                    "Empty array destructuring pattern is not allowed",
+                    tok.line,
+                    tok.col,
+                ))
             }
             loop {
                 let item = parse_pattern_single(mut p)?
@@ -268,8 +271,11 @@ fn parse_pattern_single(mut p: Parser) -> Result[u64, CompileError] {
             let _ = p_bump(mut p)
             let mut entries: List[PatObjEntry] = list.new()
             if let TkRBrace = p_cur(p).kind {
-                let _ = p_bump(mut p)
-                return Ok(p_add_pat(mut p, PatObj(take entries)))
+                return Error(compile_err(
+                    "Empty object destructuring pattern is not allowed",
+                    tok.line,
+                    tok.col,
+                ))
             }
             loop {
                 let ktok = p_cur(p)
@@ -319,6 +325,16 @@ fn parse_pattern_single(mut p: Parser) -> Result[u64, CompileError] {
                     TkLParen => {
                         let _ = p_bump(mut p)
                         let ke = parse_pipe_level(mut p, true)?
+                        match view p.exprs[ke] {
+                            ELitNull | ELitBool(_) | ELitNum(_) | EArr(_) | EObj(_) => {
+                                return Error(compile_err(
+                                    "Cannot use non-string constant as object key in destructuring",
+                                    ktok.line,
+                                    ktok.col,
+                                ))
+                            },
+                            _ => {},
+                        }
                         let rp = p_cur(p)
                         let TkRParen = rp.kind else {
                             return Error(compile_err("Expected ')'", rp.line, rp.col))
@@ -1152,10 +1168,62 @@ fn parse_primary(mut p: Parser) -> Result[u64, CompileError] {
     }
 }
 
+fn is_const_expr(exprs: List[Expr], id: u64) -> bool {
+    match view exprs[id] {
+        ELitNull => true,
+        ELitBool(_) => true,
+        ELitNum(_) => true,
+        ELitStr(_) => true,
+        ENeg(inner) => match view exprs[inner] {
+            ELitNum(_) => true,
+            _ => false,
+        },
+        EArr(None) => true,
+        EArr(Some(inner)) => is_const_list_expr(exprs, inner),
+        EObj(pairs) => {
+            for i in 0u64 .. list.len(pairs) {
+                match view pairs[i].key {
+                    KeyLit(_) => {},
+                    KeyExpr(ke) => {
+                        if let ELitStr(_) = view exprs[ke] {} else {
+                            return false
+                        }
+                    },
+                }
+                if !is_const_expr(exprs, pairs[i].val) {
+                    return false
+                }
+            }
+            true
+        },
+        _ => false,
+    }
+}
+
+fn is_const_list_expr(exprs: List[Expr], id: u64) -> bool {
+    match view exprs[id] {
+        EComma(a, b) => is_const_list_expr(exprs, a) && is_const_list_expr(exprs, b),
+        _ => is_const_expr(exprs, id),
+    }
+}
+
+fn has_name(xs: List[String], target: String) -> bool noalloc {
+    let mut i = list.len(xs)
+    while i > 0 {
+        i -= 1
+        if xs[i] == target {
+            return true
+        }
+    }
+    false
+}
+
 fn validate_calls(
     prog: Program,
     id: u64,
     mut scope: List[(String, u64)],
+    mut vars: List[String],
+    mut labels: List[String],
 ) -> Result[(), CompileError] {
     match view prog.exprs[id] {
         EIdentity => Ok(()),
@@ -1165,128 +1233,178 @@ fn validate_calls(
         ELitNum(_) => Ok(()),
         ELitStr(_) => Ok(()),
         EFormat(_) => Ok(()),
-        EVar(_) => Ok(()),
+        EVar(name) => {
+            if name == "ENV" || has_name(vars, name) {
+                Ok(())
+            } else {
+                Error(compile_err("$\(name) is not defined", 1, 1))
+            }
+        },
         ELoc(_) => Ok(()),
-        EBreak(_) => Ok(()),
+        EBreak(lname) => {
+            if has_name(labels, lname) {
+                Ok(())
+            } else {
+                Error(compile_err("$*label-\(lname) is not defined", 1, 1))
+            }
+        },
         EInterp(_, parts) => {
             for i in 0u64 .. list.len(parts) {
                 if let PartExpr(eid) = view parts[i] {
-                    validate_calls(prog, eid, mut scope)?
+                    validate_calls(prog, eid, mut scope, mut vars, mut labels)?
                 }
             }
             Ok(())
         },
         EPipe(a, b) => {
-            validate_calls(prog, a, mut scope)?
-            validate_calls(prog, b, mut scope)
+            validate_calls(prog, a, mut scope, mut vars, mut labels)?
+            validate_calls(prog, b, mut scope, mut vars, mut labels)
         },
         EComma(a, b) => {
-            validate_calls(prog, a, mut scope)?
-            validate_calls(prog, b, mut scope)
+            validate_calls(prog, a, mut scope, mut vars, mut labels)?
+            validate_calls(prog, b, mut scope, mut vars, mut labels)
         },
         EBind(a, pat, b) => {
-            validate_calls(prog, a, mut scope)?
-            validate_pat(prog, pat, mut scope)?
-            validate_calls(prog, b, mut scope)
+            validate_calls(prog, a, mut scope, mut vars, mut labels)?
+            let saved_vars = list.len(vars)
+            let p_res = validate_pat(prog, pat, mut scope, mut vars, mut labels)
+            if let Error(take e) = take p_res {
+                list.truncate(mut vars, saved_vars)
+                return Error(take e)
+            }
+            let res = validate_calls(prog, b, mut scope, mut vars, mut labels)
+            list.truncate(mut vars, saved_vars)
+            res
         },
         EBin(_, a, b) => {
-            validate_calls(prog, a, mut scope)?
-            validate_calls(prog, b, mut scope)
+            validate_calls(prog, a, mut scope, mut vars, mut labels)?
+            validate_calls(prog, b, mut scope, mut vars, mut labels)
         },
-        ENeg(a) => validate_calls(prog, a, mut scope),
+        ENeg(a) => validate_calls(prog, a, mut scope, mut vars, mut labels),
         EAssign(_, a, b) => {
-            validate_calls(prog, a, mut scope)?
-            validate_calls(prog, b, mut scope)
+            validate_calls(prog, a, mut scope, mut vars, mut labels)?
+            validate_calls(prog, b, mut scope, mut vars, mut labels)
         },
-        EField(a, _, _) => validate_calls(prog, a, mut scope),
+        EField(a, _, _) => validate_calls(prog, a, mut scope, mut vars, mut labels),
         EIndex(a, b, _) => {
-            validate_calls(prog, a, mut scope)?
-            validate_calls(prog, b, mut scope)
+            validate_calls(prog, a, mut scope, mut vars, mut labels)?
+            validate_calls(prog, b, mut scope, mut vars, mut labels)
         },
         ESlice(a, s, e, _) => {
-            validate_calls(prog, a, mut scope)?
+            validate_calls(prog, a, mut scope, mut vars, mut labels)?
             if let Some(se) = s {
-                validate_calls(prog, se, mut scope)?
+                validate_calls(prog, se, mut scope, mut vars, mut labels)?
             }
             if let Some(ee) = e {
-                validate_calls(prog, ee, mut scope)?
+                validate_calls(prog, ee, mut scope, mut vars, mut labels)?
             }
             Ok(())
         },
-        EIter(a, _) => validate_calls(prog, a, mut scope),
-        EOpt(a) => validate_calls(prog, a, mut scope),
+        EIter(a, _) => validate_calls(prog, a, mut scope, mut vars, mut labels),
+        EOpt(a) => validate_calls(prog, a, mut scope, mut vars, mut labels),
         EArr(opt) => match opt {
-            Some(a) => validate_calls(prog, a, mut scope),
+            Some(a) => validate_calls(prog, a, mut scope, mut vars, mut labels),
             None => Ok(()),
         },
         EObj(pairs) => {
             for i in 0u64 .. list.len(pairs) {
                 if let KeyExpr(ke) = view pairs[i].key {
-                    validate_calls(prog, ke, mut scope)?
+                    validate_calls(prog, ke, mut scope, mut vars, mut labels)?
                 }
-                validate_calls(prog, pairs[i].val, mut scope)?
+                validate_calls(prog, pairs[i].val, mut scope, mut vars, mut labels)?
             }
             Ok(())
         },
         EIf(c, t, elifs, el) => {
-            validate_calls(prog, c, mut scope)?
-            validate_calls(prog, t, mut scope)?
+            validate_calls(prog, c, mut scope, mut vars, mut labels)?
+            validate_calls(prog, t, mut scope, mut vars, mut labels)?
             for i in 0u64 .. list.len(elifs) {
-                validate_calls(prog, elifs[i].cond, mut scope)?
-                validate_calls(prog, elifs[i].then_br, mut scope)?
+                validate_calls(prog, elifs[i].cond, mut scope, mut vars, mut labels)?
+                validate_calls(prog, elifs[i].then_br, mut scope, mut vars, mut labels)?
             }
             if let Some(e) = el {
-                validate_calls(prog, e, mut scope)?
+                validate_calls(prog, e, mut scope, mut vars, mut labels)?
             }
             Ok(())
         },
         ETry(a, h) => {
-            validate_calls(prog, a, mut scope)?
+            validate_calls(prog, a, mut scope, mut vars, mut labels)?
             if let Some(he) = h {
-                validate_calls(prog, he, mut scope)?
+                validate_calls(prog, he, mut scope, mut vars, mut labels)?
             }
             Ok(())
         },
         EReduce(g, pat, init, upd) => {
-            validate_calls(prog, g, mut scope)?
-            validate_pat(prog, pat, mut scope)?
-            validate_calls(prog, init, mut scope)?
-            validate_calls(prog, upd, mut scope)
+            validate_calls(prog, g, mut scope, mut vars, mut labels)?
+            validate_calls(prog, init, mut scope, mut vars, mut labels)?
+            let saved_vars = list.len(vars)
+            let p_res = validate_pat(prog, pat, mut scope, mut vars, mut labels)
+            if let Error(take e) = take p_res {
+                list.truncate(mut vars, saved_vars)
+                return Error(take e)
+            }
+            let res = validate_calls(prog, upd, mut scope, mut vars, mut labels)
+            list.truncate(mut vars, saved_vars)
+            res
         },
         EForeach(g, pat, init, upd, ext) => {
-            validate_calls(prog, g, mut scope)?
-            validate_pat(prog, pat, mut scope)?
-            validate_calls(prog, init, mut scope)?
-            validate_calls(prog, upd, mut scope)?
-            if let Some(ex) = ext {
-                validate_calls(prog, ex, mut scope)?
+            validate_calls(prog, g, mut scope, mut vars, mut labels)?
+            validate_calls(prog, init, mut scope, mut vars, mut labels)?
+            let saved_vars = list.len(vars)
+            let p_res = validate_pat(prog, pat, mut scope, mut vars, mut labels)
+            if let Error(take e) = take p_res {
+                list.truncate(mut vars, saved_vars)
+                return Error(take e)
             }
-            Ok(())
+            let u_res = validate_calls(prog, upd, mut scope, mut vars, mut labels)
+            if let Error(take e) = take u_res {
+                list.truncate(mut vars, saved_vars)
+                return Error(take e)
+            }
+            let res = match ext {
+                Some(ex) => validate_calls(prog, ex, mut scope, mut vars, mut labels),
+                None => Ok(()),
+            }
+            list.truncate(mut vars, saved_vars)
+            res
         },
-        ELabel(_, body) => validate_calls(prog, body, mut scope),
+        ELabel(lname, body) => {
+            let saved_labels = list.len(labels)
+            list.push(mut labels, clone(lname))
+            let res = validate_calls(prog, body, mut scope, mut vars, mut labels)
+            list.truncate(mut labels, saved_labels)
+            res
+        },
         EDefs(defs, body) => {
             let saved = list.len(scope)
+            let saved_vars = list.len(vars)
             for i in 0u64 .. list.len(defs) {
                 let d_name = clone(defs[i].name)
                 let d_arity = list.len(defs[i].params)
                 list.push(mut scope, (take d_name, d_arity))
                 let before_params = list.len(scope)
+                let before_pvars = list.len(vars)
                 for j in 0u64 .. d_arity {
-                    if !defs[i].params[j].is_value {
+                    if defs[i].params[j].is_value {
+                        list.push(mut vars, clone(defs[i].params[j].name))
+                    } else {
                         list.push(mut scope, (clone(defs[i].params[j].name), 0u64))
                     }
                 }
-                validate_calls(prog, defs[i].body, mut scope)?
+                let b_res = validate_calls(prog, defs[i].body, mut scope, mut vars, mut labels)
                 list.truncate(mut scope, before_params)
+                list.truncate(mut vars, before_pvars)
+                b_res?
             }
-            let res = validate_calls(prog, body, mut scope)
+            let res = validate_calls(prog, body, mut scope, mut vars, mut labels)
             list.truncate(mut scope, saved)
+            list.truncate(mut vars, saved_vars)
             res
         },
         ECall(name, args) => {
             let arity = list.len(args)
             for i in 0u64 .. arity {
-                validate_calls(prog, args[i], mut scope)?
+                validate_calls(prog, args[i], mut scope, mut vars, mut labels)?
             }
             if is_builtin(name, arity) {
                 return Ok(())
@@ -1313,39 +1431,53 @@ fn validate_pat(
     prog: Program,
     pid: u64,
     mut scope: List[(String, u64)],
+    mut vars: List[String],
+    mut labels: List[String],
 ) -> Result[(), CompileError] {
     match view prog.patterns[pid] {
-        PatVar(_) => Ok(()),
+        PatVar(name) => {
+            list.push(mut vars, clone(name))
+            Ok(())
+        },
         PatArr(ps) => {
             for i in 0u64 .. list.len(ps) {
-                validate_pat(prog, ps[i], mut scope)?
+                validate_pat(prog, ps[i], mut scope, mut vars, mut labels)?
             }
             Ok(())
         },
         PatObj(es) => {
             for i in 0u64 .. list.len(es) {
                 if let KeyExpr(ke) = view es[i].key {
-                    validate_calls(prog, ke, mut scope)?
+                    validate_calls(prog, ke, mut scope, mut vars, mut labels)?
                 }
-                validate_pat(prog, es[i].pat, mut scope)?
+                validate_pat(prog, es[i].pat, mut scope, mut vars, mut labels)?
             }
             Ok(())
         },
         PatAlt(ps) => {
             for i in 0u64 .. list.len(ps) {
-                validate_pat(prog, ps[i], mut scope)?
+                validate_pat(prog, ps[i], mut scope, mut vars, mut labels)?
             }
             Ok(())
         },
     }
 }
 
-pub fn parse_filter(src: String) -> Result[Program, CompileError] {
+pub fn parse_filter_with_vars(
+    src: String,
+    external_vars: List[String],
+) -> Result[Program, CompileError] {
     let toks = tokenize(src)?
     let mut p = Parser(toks: take toks, at: 0, exprs: list.new(), patterns: list.new())
     if p_is_kw(p, "module") {
-        let _ = p_bump(mut p)
-        let _ = parse_pipe_level(mut p, false)?
+        let mtok = p_bump(mut p)
+        let mod_expr = parse_pipe_level(mut p, false)?
+        if !is_const_expr(p.exprs, mod_expr) {
+            return Error(compile_err("Module metadata must be constant", mtok.line, mtok.col))
+        }
+        let EObj(_) = view p.exprs[mod_expr] else {
+            return Error(compile_err("Module metadata must be an object", mtok.line, mtok.col))
+        }
         let st = p_bump(mut p)
         let TkSemi = st.kind else {
             return Error(compile_err("Expected ';' after module metadata", st.line, st.col))
@@ -1371,6 +1503,15 @@ pub fn parse_filter(src: String) -> Result[Program, CompileError] {
     let Parser(exprs: take exprs, patterns: take patterns, ..) = take p
     let prog = Program(exprs: take exprs, patterns: take patterns, root: root)
     let mut scope: List[(String, u64)] = list.new()
-    validate_calls(prog, root, mut scope)?
+    let mut vars: List[String] = list.with_capacity(list.len(external_vars))
+    for i in 0u64 .. list.len(external_vars) {
+        list.push(mut vars, clone(external_vars[i]))
+    }
+    let mut labels: List[String] = list.new()
+    validate_calls(prog, root, mut scope, mut vars, mut labels)?
     Ok(take prog)
+}
+
+pub fn parse_filter(src: String) -> Result[Program, CompileError] {
+    parse_filter_with_vars(src, list.new())
 }

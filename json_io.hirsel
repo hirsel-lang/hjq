@@ -397,7 +397,7 @@ fn parse_json_number(raw: Bytes, mut at: u64) -> Result[f64, String] {
     }
 }
 
-const JSON_MAX_DEPTH: u64 = 512
+const JSON_MAX_DEPTH: u64 = 10000
 
 fn parse_json_value_depth(raw: Bytes, mut at: u64, depth: u64) -> Result[Value, String] {
     let n = list.len(raw)
@@ -407,10 +407,10 @@ fn parse_json_value_depth(raw: Bytes, mut at: u64, depth: u64) -> Result[Value, 
     if at >= n {
         return Error("Unexpected end of JSON input")
     }
-    if depth > JSON_MAX_DEPTH {
+    let c = raw[at]
+    if (c == b'[' || c == b'{') && depth >= JSON_MAX_DEPTH {
         return Error("Exceeds depth limit for parsing")
     }
-    let c = raw[at]
     if c == b'"' {
         let s = parse_json_string(raw, mut at)?
         Ok(Str(take s))
@@ -796,6 +796,10 @@ pub fn write_json_value(mut out: Bytes, v: Value, opts: FormatOptions, level: u6
         Num(x) => write_jq_number(mut out, x),
         Str(s) => write_json_string(mut out, s, opts.ascii),
         Arr(xs) => {
+            if level > JSON_MAX_DEPTH {
+                list.append(mut out, b"<skipped: too deep>")
+                return
+            }
             let n = list.len(xs)
             if n == 0 {
                 list.append(mut out, b"[]")
@@ -819,6 +823,10 @@ pub fn write_json_value(mut out: Bytes, v: Value, opts: FormatOptions, level: u6
             list.push(mut out, b']')
         },
         Obj(o) => {
+            if level > JSON_MAX_DEPTH {
+                list.append(mut out, b"<skipped: too deep>")
+                return
+            }
             let n = list.len(o.entries)
             if n == 0 {
                 list.append(mut out, b"{}")

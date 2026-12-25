@@ -325,7 +325,7 @@ fn write_out_bytes(mut writer: std.io.Out, data: Bytes) -> Result[(), Exit] wait
 
 fn run_one_value(
     prog: hjq.Program,
-    val: hjq.Value,
+    take val: hjq.Value,
     vars: List[(String, hjq.Value)],
     cfg: CliConfig,
     mut scratch: Bytes,
@@ -335,9 +335,9 @@ fn run_one_value(
 ) -> Result[(), Exit] waits {
     list.clear(mut scratch)
     let mut nul_err: Option[String] = None
-    let eval_res = hjq.eval_stream(
+    let eval_res = hjq.eval_stream_owned(
         prog,
-        val,
+        take val,
         vars,
         scoped fn(take out_v: hjq.Value) -> Result[hjq.Flow, hjq.EvalError] {
             match emit_formatted_value(out_v, cfg, mut scratch, mut stats) {
@@ -454,7 +454,16 @@ fn process_json_stream_source(
                 if slurp_mode {
                     list.push(mut slurp_acc, take val)
                 } else {
-                    run_one_value(prog, val, vars, cfg, mut scratch, mut writer, err, mut stats)?
+                    run_one_value(
+                        prog,
+                        take val,
+                        vars,
+                        cfg,
+                        mut scratch,
+                        mut writer,
+                        err,
+                        mut stats,
+                    )?
                 }
             },
             hjq.FrameEmpty => {
@@ -704,7 +713,12 @@ pub fn main(
             },
         }
     }
-    let prog = match hjq.compile(filter_src) {
+    let mut var_names: List[String] = list.with_capacity(list.len(vars))
+    for i in 0u64 .. list.len(vars) {
+        let (vn, _) = view vars[i]
+        list.push(mut var_names, clone(vn))
+    }
+    let prog = match hjq.compile_with_vars(filter_src, var_names) {
         Ok(take p) => take p,
         Error(take ce) => {
             write_err_line(err, "hjq: error (at \(ce.line):\(ce.col)): \(ce.message)")
