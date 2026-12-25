@@ -610,10 +610,11 @@ pub fn eval_builtin(
         return emit(mut st, Num(float.from_int(ln)))
     }
     if name == "input_filename" && arity == 0 {
-        return match view st.input_filename {
-            Some(f) => emit(mut st, Str(clone(f))),
-            None => emit(mut st, Null),
+        let filename = match view st.input_filename {
+            Some(f) => Str(clone(f)),
+            None => Null,
         }
+        return emit(mut st, take filename)
     }
     if name == "type" && arity == 0 {
         return emit(mut st, Str(val_type_name(input)))

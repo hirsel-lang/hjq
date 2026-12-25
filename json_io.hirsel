@@ -46,80 +46,164 @@ fn is_delim(b: u8) -> bool noalloc {
         || b == b':'
 }
 
-pub fn find_next_json_value(buf: Bytes, start: u64, eof: bool) -> FrameStatus noalloc {
+fn skip_json_ws(buf: Bytes, start: u64) -> u64 noalloc {
     let n = list.len(buf)
     let mut i = start
+    if i >= n || !is_ws(buf[i]) {
+        return i
+    }
+    i += 1
+    while n - i >= 32 {
+        let v: Simd[u8, 32] = list.lanes(buf, i)
+        let ws = simd.eq(v, simd.splat(b' '))
+            | simd.eq(v, simd.splat(b'\t'))
+            | simd.eq(v, simd.splat(b'\n'))
+            | simd.eq(v, simd.splat(b'\r'))
+        let mask = simd.bitmask(~ws)
+        if mask != 0 {
+            return i + int.widen(int.trailing_zeros(mask))
+        }
+        i += 32
+    }
     while i < n && is_ws(buf[i]) {
         i += 1
     }
-    if i >= n {
+    i
+}
+
+fn frame_string_end(buf: Bytes, start: u64) -> Option[u64] noalloc {
+    let n = list.len(buf)
+    let mut i = start
+    while i < n {
+        if n - i >= 32 {
+            let v: Simd[u8, 32] = list.lanes(buf, i)
+            let mask = simd.bitmask(simd.eq(v, simd.splat(b'"')) | simd.eq(v, simd.splat(b'\\')))
+            if mask == 0 {
+                i += 32
+                continue
+            }
+            i += int.widen(int.trailing_zeros(mask))
+        }
+        let c = buf[i]
+        if c == b'"' {
+            return Some(i + 1)
+        }
+        i += if c == b'\\' {
+            2
+        } else {
+            1
+        }
+    }
+    None
+}
+
+fn next_structure(buf: Bytes, start: u64) -> u64 noalloc {
+    let n = list.len(buf)
+    let mut i = start
+    while n - i >= 32 {
+        let v: Simd[u8, 32] = list.lanes(buf, i)
+        let folded = v | simd.splat(0x20)
+        let mask = simd.bitmask(
+            simd.eq(v, simd.splat(b'"'))
+                | simd.eq(folded, simd.splat(b'{'))
+                | simd.eq(folded, simd.splat(b'}')),
+        )
+        if mask != 0 {
+            return i + int.widen(int.trailing_zeros(mask))
+        }
+        i += 32
+    }
+    while i < n {
+        let c = buf[i]
+        if c == b'"' || c == b'{' || c == b'[' || c == b'}' || c == b']' {
+            break
+        }
+        i += 1
+    }
+    i
+}
+
+pub fn find_next_json_value(buf: Bytes, start: u64, eof: bool) -> FrameStatus noalloc {
+    let n = list.len(buf)
+    let val_start = skip_json_ws(buf, start)
+    if val_start >= n {
         return FrameEmpty
     }
-    let val_start = i
-    let first = buf[i]
+    let first = buf[val_start]
+    let mut i = val_start
     if first == b'{' || first == b'[' {
-        let mut depth: u64 = 0
-        let mut in_str = false
-        let mut esc = false
+        let mut depth = 1u64
+        i += 1
         while i < n {
+            i = next_structure(buf, i)
+            if i == n {
+                break
+            }
             let c = buf[i]
-            if in_str {
-                if esc {
-                    esc = false
-                } else if c == b'\\' {
-                    esc = true
-                } else if c == b'"' {
-                    in_str = false
+            i += 1
+            if c == b'"' {
+                let Some(end) = frame_string_end(buf, i) else {
+                    break
                 }
-            } else if c == b'"' {
-                in_str = true
+                i = end
             } else if c == b'{' || c == b'[' {
                 depth += 1
-            } else if c == b'}' || c == b']' {
-                if depth == 0 {
-                    return FrameValue(val_start, i + 1)
-                }
+            } else {
                 depth -= 1
                 if depth == 0 {
-                    return FrameValue(val_start, i + 1)
+                    return FrameValue(val_start, i)
                 }
             }
-            i += 1
-        }
-        if eof {
-            FrameValue(val_start, n)
-        } else {
-            FrameNeedMore
         }
     } else if first == b'"' {
-        i += 1
-        let mut esc = false
-        while i < n {
-            let c = buf[i]
-            if esc {
-                esc = false
-            } else if c == b'\\' {
-                esc = true
-            } else if c == b'"' {
-                return FrameValue(val_start, i + 1)
-            }
-            i += 1
-        }
-        if eof {
-            FrameValue(val_start, n)
-        } else {
-            FrameNeedMore
+        if let Some(end) = frame_string_end(buf, i + 1) {
+            return FrameValue(val_start, end)
         }
     } else {
         while i < n && !is_delim(buf[i]) {
             i += 1
         }
-        if i == n && !eof {
-            FrameNeedMore
-        } else {
-            FrameValue(val_start, i)
+        if i < n {
+            return FrameValue(val_start, i)
         }
     }
+    if eof {
+        FrameValue(val_start, n)
+    } else {
+        FrameNeedMore
+    }
+}
+
+fn plain_end(b: Bytes, start: u64, ascii: bool) -> u64 noalloc {
+    let n = list.len(b)
+    let mut i = start
+    let high: Simd[u8, 32] = simd.splat(
+        if ascii {
+            0x80
+        } else {
+            0
+        },
+    )
+    while n - i >= 32 {
+        let v: Simd[u8, 32] = list.lanes(b, i)
+        let special = simd.eq(v, simd.splat(b'"'))
+            | simd.eq(v, simd.splat(b'\\'))
+            | simd.lt(v, simd.splat(0x20))
+            | (v & high)
+        let mask = simd.bitmask(special)
+        if mask != 0 {
+            return i + int.widen(int.trailing_zeros(mask))
+        }
+        i += 32
+    }
+    while i < n {
+        let c = b[i]
+        if c == b'"' || c == b'\\' || c < 0x20 || (ascii && c >= 0x80) {
+            break
+        }
+        i += 1
+    }
+    i
 }
 
 fn hex_val(b: u8) -> Option[u32] noalloc {
@@ -174,27 +258,11 @@ pub fn parse_json_string(raw: Bytes, mut at: u64) -> Result[String, String] {
     }
     at += 1
     let fast_start = at
-    let mut needs_decode = false
-    while at < n {
-        let c = raw[at]
-        if c == b'"' {
-            break
-        }
-        if c == b'\\' {
-            needs_decode = true
-            break
-        }
-        if c < 0x20 {
-            return Error(
-                "Invalid string: control characters from U+0000 through U+001F must be escaped",
-            )
-        }
-        at += 1
+    at = plain_end(raw, at, false)
+    if at == n {
+        return Error("Unfinished string at EOF")
     }
-    if !needs_decode {
-        if at >= n {
-            return Error("Unfinished string at EOF")
-        }
+    if raw[at] == b'"' {
         let end = at
         at += 1
         let slice = list.slice(raw, fast_start, end)
@@ -219,56 +287,56 @@ pub fn parse_json_string(raw: Bytes, mut at: u64) -> Result[String, String] {
                 "Invalid string: control characters from U+0000 through U+001F must be escaped",
             )
         }
-        if c == b'\\' {
-            at += 1
-            if at >= n {
-                return Error("Unfinished string escape at EOF")
-            }
-            let e = raw[at]
-            at += 1
-            if e == b'"' {
-                list.push(mut out, b'"')
-            } else if e == b'\\' {
-                list.push(mut out, b'\\')
-            } else if e == b'/' {
-                list.push(mut out, b'/')
-            } else if e == b'b' {
-                list.push(mut out, 0x08)
-            } else if e == b'f' {
-                list.push(mut out, 0x0C)
-            } else if e == b'n' {
-                list.push(mut out, b'\n')
-            } else if e == b'r' {
-                list.push(mut out, b'\r')
-            } else if e == b't' {
-                list.push(mut out, b'\t')
-            } else if e == b'u' {
-                let cp1 = parse_hex4(raw, mut at)?
-                if cp1 >= 0xD800 && cp1 <= 0xDBFF {
-                    if at + 6 <= n && raw[at] == b'\\' && raw[at + 1] == b'u' {
-                        let mut at2 = at + 2
-                        let cp2 = parse_hex4(raw, mut at2)?
-                        if cp2 >= 0xDC00 && cp2 <= 0xDFFF {
-                            at = at2
-                            let combined = 0x10000u32 + ((cp1 - 0xD800) << 10) + (cp2 - 0xDC00)
-                            push_codepoint(mut out, combined)
-                        } else {
-                            push_codepoint(mut out, 0xFFFD)
-                        }
+        at += 1
+        if at >= n {
+            return Error("Unfinished string escape at EOF")
+        }
+        let e = raw[at]
+        at += 1
+        if e == b'"' {
+            list.push(mut out, b'"')
+        } else if e == b'\\' {
+            list.push(mut out, b'\\')
+        } else if e == b'/' {
+            list.push(mut out, b'/')
+        } else if e == b'b' {
+            list.push(mut out, 0x08)
+        } else if e == b'f' {
+            list.push(mut out, 0x0C)
+        } else if e == b'n' {
+            list.push(mut out, b'\n')
+        } else if e == b'r' {
+            list.push(mut out, b'\r')
+        } else if e == b't' {
+            list.push(mut out, b'\t')
+        } else if e == b'u' {
+            let cp1 = parse_hex4(raw, mut at)?
+            if cp1 >= 0xD800 && cp1 <= 0xDBFF {
+                if at + 6 <= n && raw[at] == b'\\' && raw[at + 1] == b'u' {
+                    let mut at2 = at + 2
+                    let cp2 = parse_hex4(raw, mut at2)?
+                    if cp2 >= 0xDC00 && cp2 <= 0xDFFF {
+                        at = at2
+                        let combined = 0x10000u32 + ((cp1 - 0xD800) << 10) + (cp2 - 0xDC00)
+                        push_codepoint(mut out, combined)
                     } else {
                         push_codepoint(mut out, 0xFFFD)
                     }
-                } else if cp1 >= 0xDC00 && cp1 <= 0xDFFF {
-                    push_codepoint(mut out, 0xFFFD)
                 } else {
-                    push_codepoint(mut out, cp1)
+                    push_codepoint(mut out, 0xFFFD)
                 }
+            } else if cp1 >= 0xDC00 && cp1 <= 0xDFFF {
+                push_codepoint(mut out, 0xFFFD)
             } else {
-                return Error("Invalid escape")
+                push_codepoint(mut out, cp1)
             }
         } else {
-            list.push(mut out, c)
-            at += 1
+            return Error("Invalid escape")
+        }
+        let start = at
+        at = plain_end(raw, start, false)
+        if at > start {
+            list.append(mut out, list.slice(raw, start, at))
         }
     }
     Error("Unfinished string at EOF")
@@ -295,34 +363,31 @@ fn match_word(raw: Bytes, at: u64, word: String) -> bool noalloc {
 fn parse_json_number(raw: Bytes, mut at: u64) -> Result[f64, String] {
     let n = list.len(raw)
     let start = at
-    if match_word(raw, at, "NaN") || match_word(raw, at, "nan") {
-        at += 3
-        return Ok(f64_nan())
-    }
-    if match_word(raw, at, "-NaN") || match_word(raw, at, "-nan") {
-        at += 4
-        return Ok(f64_nan())
-    }
-    if match_word(raw, at, "Infinity") {
-        at += 8
-        return Ok(f64_inf())
-    }
-    if match_word(raw, at, "-Infinity") {
-        at += 9
-        return Ok(f64_neg_inf())
-    }
-    if match_word(raw, at, "infinite") {
-        at += 8
-        return Ok(f64_inf())
-    }
-    if match_word(raw, at, "-infinite") {
-        at += 9
-        return Ok(f64_neg_inf())
-    }
     let neg = at < n && raw[at] == b'-'
-    if neg {
-        at += 1
+    let digits_start = if neg {
+        at + 1
+    } else {
+        at
     }
+    if digits_start < n && (raw[digits_start] == b'N' || raw[digits_start] == b'n') {
+        if match_word(raw, digits_start, "NaN") || match_word(raw, digits_start, "nan") {
+            at = digits_start + 3
+            return Ok(f64_nan())
+        }
+    }
+    if digits_start < n && (raw[digits_start] == b'I' || raw[digits_start] == b'i') {
+        if match_word(raw, digits_start, "Infinity") || match_word(raw, digits_start, "infinite") {
+            at = digits_start + 8
+            return Ok(
+                if neg {
+                    f64_neg_inf()
+                } else {
+                    f64_inf()
+                },
+            )
+        }
+    }
+    at = digits_start
     if at >= n {
         return Error("Invalid numeric literal")
     }
@@ -365,11 +430,7 @@ fn parse_json_number(raw: Bytes, mut at: u64) -> Result[f64, String] {
     let end = at
     if is_int && end - start <= 15 {
         let mut acc: u64 = 0
-        let mut p = if neg {
-            start + 1
-        } else {
-            start
-        }
+        let mut p = digits_start
         while p < end {
             acc = acc * 10 + int.widen(raw[p] - b'0')
             p += 1
@@ -401,9 +462,7 @@ const JSON_MAX_DEPTH: u64 = 10000
 
 fn parse_json_value_depth(raw: Bytes, mut at: u64, depth: u64) -> Result[Value, String] {
     let n = list.len(raw)
-    while at < n && is_ws(raw[at]) {
-        at += 1
-    }
+    at = skip_json_ws(raw, at)
     if at >= n {
         return Error("Unexpected end of JSON input")
     }
@@ -417,9 +476,7 @@ fn parse_json_value_depth(raw: Bytes, mut at: u64, depth: u64) -> Result[Value, 
     } else if c == b'[' {
         at += 1
         let mut items: List[Value] = list.new()
-        while at < n && is_ws(raw[at]) {
-            at += 1
-        }
+        at = skip_json_ws(raw, at)
         if at < n && raw[at] == b']' {
             at += 1
             return Ok(Arr(take items))
@@ -427,9 +484,7 @@ fn parse_json_value_depth(raw: Bytes, mut at: u64, depth: u64) -> Result[Value, 
         loop {
             let v = parse_json_value_depth(raw, mut at, depth + 1)?
             list.push(mut items, take v)
-            while at < n && is_ws(raw[at]) {
-                at += 1
-            }
+            at = skip_json_ws(raw, at)
             if at >= n {
                 return Error("Unfinished JSON array at EOF")
             }
@@ -446,33 +501,25 @@ fn parse_json_value_depth(raw: Bytes, mut at: u64, depth: u64) -> Result[Value, 
     } else if c == b'{' {
         at += 1
         let mut obj = obj_empty()
-        while at < n && is_ws(raw[at]) {
-            at += 1
-        }
+        at = skip_json_ws(raw, at)
         if at < n && raw[at] == b'}' {
             at += 1
             return Ok(Obj(take obj))
         }
         loop {
-            while at < n && is_ws(raw[at]) {
-                at += 1
-            }
+            at = skip_json_ws(raw, at)
             if at >= n || raw[at] != b'"' {
                 return Error("Expected string key in JSON object")
             }
             let k = parse_json_string(raw, mut at)?
-            while at < n && is_ws(raw[at]) {
-                at += 1
-            }
+            at = skip_json_ws(raw, at)
             if at >= n || raw[at] != b':' {
                 return Error("Expected ':' after object key")
             }
             at += 1
             let v = parse_json_value_depth(raw, mut at, depth + 1)?
             obj_set(mut obj, take k, take v)
-            while at < n && is_ws(raw[at]) {
-                at += 1
-            }
+            at = skip_json_ws(raw, at)
             if at >= n {
                 return Error("Unfinished JSON object at EOF")
             }
@@ -522,9 +569,7 @@ pub fn parse_json_one(raw: Bytes) -> Result[Value, String] {
     let mut at = 0u64
     let v = parse_json_value_depth(raw, mut at, 0)?
     let n = list.len(raw)
-    while at < n && is_ws(raw[at]) {
-        at += 1
-    }
+    at = skip_json_ws(raw, at)
     if at != n {
         return Error("Trailing characters after JSON value")
     }
@@ -540,9 +585,7 @@ pub fn parse_json_stream_bytes(raw: Bytes) -> Result[List[Value], String] {
     let mut at = 0u64
     let mut out: List[Value] = list.new()
     loop {
-        while at < n && is_ws(raw[at]) {
-            at += 1
-        }
+        at = skip_json_ws(raw, at)
         if at >= n {
             break
         }
@@ -552,73 +595,88 @@ pub fn parse_json_stream_bytes(raw: Bytes) -> Result[List[Value], String] {
     Ok(take out)
 }
 
-fn push_hex4_lower(mut out: Bytes, cp: u32) {
+fn append_text(mut out: Bytes, s: String) {
+    list.append(mut out, string.as_bytes(s))
+}
+
+fn push_byte(mut out: Bytes, c: u8) {
+    list.push(mut out, c)
+}
+
+fn append_string(mut out: String, s: String) {
+    string.push(mut out, s)
+}
+
+fn push_ascii(mut out: String, c: u8) {
+    string.push_char(mut out, option.unwrap(char.from_u32(int.widen(c))))
+}
+
+fn push_hex4_lower[T](mut out: T, cp: u32, push: fn(mut T, u8)) {
     let digits = b"0123456789abcdef"
-    list.push(mut out, b'\\')
-    list.push(mut out, b'u')
-    list.push(mut out, digits[int.widen((cp >> 12) & 0xF)])
-    list.push(mut out, digits[int.widen((cp >> 8) & 0xF)])
-    list.push(mut out, digits[int.widen((cp >> 4) & 0xF)])
-    list.push(mut out, digits[int.widen(cp & 0xF)])
+    push(mut out, b'\\')
+    push(mut out, b'u')
+    push(mut out, digits[int.widen((cp >> 12) & 0xF)])
+    push(mut out, digits[int.widen((cp >> 8) & 0xF)])
+    push(mut out, digits[int.widen((cp >> 4) & 0xF)])
+    push(mut out, digits[int.widen(cp & 0xF)])
 }
 
 pub fn write_json_string(mut out: Bytes, s: String, ascii: bool) {
+    write_quoted(mut out, s, ascii, append_text, push_byte)
+}
+
+fn write_quoted[T](
+    mut out: T,
+    s: String,
+    ascii: bool,
+    append: fn(mut T, String),
+    push: fn(mut T, u8),
+) {
     let b = string.as_bytes(s)
     let n = list.len(b)
-    list.push(mut out, b'"')
+    push(mut out, b'"')
     let mut i = 0u64
-    let mut plain_start = 0u64
     while i < n {
+        let start = i
+        i = plain_end(b, i, ascii)
+        if i > start {
+            append(mut out, string.slice(s, start, i))
+        }
+        if i == n {
+            break
+        }
         let c = b[i]
-        let needs = c == b'"' || c == b'\\' || c < 0x20 || (ascii && c >= 0x80)
-        if !needs {
-            i += 1
-            continue
-        }
-        if i > plain_start {
-            list.append(mut out, list.slice(b, plain_start, i))
-        }
         if c == b'"' {
-            list.append(mut out, b"\\\"")
-            i += 1
+            append(mut out, "\\\"")
         } else if c == b'\\' {
-            list.append(mut out, b"\\\\")
-            i += 1
+            append(mut out, "\\\\")
         } else if c == 0x08 {
-            list.append(mut out, b"\\b")
-            i += 1
+            append(mut out, "\\b")
         } else if c == 0x0C {
-            list.append(mut out, b"\\f")
-            i += 1
+            append(mut out, "\\f")
         } else if c == b'\n' {
-            list.append(mut out, b"\\n")
-            i += 1
+            append(mut out, "\\n")
         } else if c == b'\r' {
-            list.append(mut out, b"\\r")
-            i += 1
+            append(mut out, "\\r")
         } else if c == b'\t' {
-            list.append(mut out, b"\\t")
-            i += 1
+            append(mut out, "\\t")
         } else if c < 0x20 {
-            push_hex4_lower(mut out, int.widen(c))
-            i += 1
+            push_hex4_lower(mut out, int.widen(c), push)
         } else {
             let (cp, width) = decode_utf8_at(b, i)
             if cp <= 0xFFFF {
-                push_hex4_lower(mut out, cp)
+                push_hex4_lower(mut out, cp, push)
             } else {
                 let adj = cp - 0x10000
-                push_hex4_lower(mut out, 0xD800 + (adj >> 10))
-                push_hex4_lower(mut out, 0xDC00 + (adj & 0x3FF))
+                push_hex4_lower(mut out, 0xD800 + (adj >> 10), push)
+                push_hex4_lower(mut out, 0xDC00 + (adj & 0x3FF), push)
             }
             i += width
+            continue
         }
-        plain_start = i
+        i += 1
     }
-    if plain_start < n {
-        list.append(mut out, list.slice(b, plain_start, n))
-    }
-    list.push(mut out, b'"')
+    push(mut out, b'"')
 }
 
 pub fn decode_utf8_at(b: Bytes, at: u64) -> (u32, u64) noalloc {
@@ -643,44 +701,40 @@ pub fn decode_utf8_at(b: Bytes, at: u64) -> (u32, u64) noalloc {
     }
 }
 
-fn push_u64_digits(mut out: Bytes, v: u64) {
-    if v == 0 {
-        list.push(mut out, b'0')
+fn push_u64_digits[T](mut out: T, v: u64, push: fn(mut T, u8)) {
+    if v < 10 {
+        push(mut out, b'0' + int.truncate(v))
         return
     }
-    let mut tmp: Inline[u8, 24] = [0; 24]
-    let mut len = 0u64
-    let mut x = v
-    while x > 0 {
-        tmp[len] = b'0' + int.truncate(x % 10)
-        x = x / 10
-        len += 1
-    }
-    let mut i = len
-    while i > 0 {
-        i -= 1
-        list.push(mut out, tmp[i])
+    let mut digits: Inline[u8, 64] = [0; 64]
+    let start = int.radix_digits(v, 10, mut digits)
+    for i in start .. 64 {
+        push(mut out, digits[i])
     }
 }
 
 pub fn write_jq_number(mut out: Bytes, x: f64) {
+    write_number(mut out, x, append_text, push_byte)
+}
+
+fn write_number[T](mut out: T, x: f64, append: fn(mut T, String), push: fn(mut T, u8)) {
     if float.is_nan(x) {
-        list.append(mut out, b"null")
+        append(mut out, "null")
         return
     }
     if !float.is_finite(x) {
         if float.is_sign_negative(x) {
-            list.append(mut out, b"-1.7976931348623157e+308")
+            append(mut out, "-1.7976931348623157e+308")
         } else {
-            list.append(mut out, b"1.7976931348623157e+308")
+            append(mut out, "1.7976931348623157e+308")
         }
         return
     }
     if float.eq(x, 0.0) {
         if f64_is_neg_zero(x) {
-            list.append(mut out, b"-0")
+            append(mut out, "-0")
         } else {
-            list.push(mut out, b'0')
+            push(mut out, b'0')
         }
         return
     }
@@ -689,192 +743,182 @@ pub fn write_jq_number(mut out: Bytes, x: f64) {
     if float.eq(float.trunc(ax), ax) && float.lt(ax, 10000000000000000.0) {
         if let Ok(u) = f64_to_u64(ax) {
             if neg {
-                list.push(mut out, b'-')
+                push(mut out, b'-')
             }
-            push_u64_digits(mut out, u)
+            push_u64_digits(mut out, u, push)
             return
         }
     }
     if neg {
-        list.push(mut out, b'-')
+        push(mut out, b'-')
     }
     let (c, p) = float.shortest64(ax)
-    let mut digits: Inline[u8, 24] = [0; 24]
-    let mut dlen = 0u64
-    let mut tmp = c
-    while tmp > 0 {
-        digits[dlen] = b'0' + int.truncate(tmp % 10)
-        tmp = tmp / 10
-        dlen += 1
-    }
-    // Reverse digits in place
-    let mut lo = 0u64
-    let mut hi = dlen
-    while lo + 1 < hi {
-        hi -= 1
-        let t = digits[lo]
-        digits[lo] = digits[hi]
-        digits[hi] = t
-        lo += 1
-    }
+    let mut digits: Inline[u8, 64] = [0; 64]
+    let start = int.radix_digits(c, 10, mut digits)
+    let dlen = 64u64 - start
     let exp = p + int.narrow(dlen) - 1
-    // jq uses scientific notation when exp < -4 or exp >= 15 (matching %.15g / dtoa behavior,
-    // except exact integers < 2^53 or 1e17 handled cleanly)
     let use_sci = exp < -4 || exp >= 17
     if use_sci {
-        list.push(mut out, digits[0])
+        push(mut out, digits[start])
         if dlen > 1 {
-            list.push(mut out, b'.')
+            push(mut out, b'.')
             for i in 1u64 .. dlen {
-                list.push(mut out, digits[i])
+                push(mut out, digits[start + i])
             }
         }
-        list.push(mut out, b'e')
-        if exp < 0 {
-            list.push(mut out, b'-')
-            let e_abs: u64 = int.narrow(-exp)
-            if e_abs < 10 {
-                list.push(mut out, b'0')
-            }
-            push_u64_digits(mut out, e_abs)
+        push(mut out, b'e')
+        let e_abs: u64 = if exp < 0 {
+            push(mut out, b'-')
+            int.narrow(-exp)
         } else {
-            list.push(mut out, b'+')
-            let e_abs: u64 = int.narrow(exp)
-            if e_abs < 10 {
-                list.push(mut out, b'0')
-            }
-            push_u64_digits(mut out, e_abs)
+            push(mut out, b'+')
+            int.narrow(exp)
         }
+        if e_abs < 10 {
+            push(mut out, b'0')
+        }
+        push_u64_digits(mut out, e_abs, push)
     } else if exp >= 0 {
         let int_digits: u64 = int.narrow(exp) + 1
         if int_digits >= dlen {
             for i in 0u64 .. dlen {
-                list.push(mut out, digits[i])
+                push(mut out, digits[start + i])
             }
             for _ in dlen .. int_digits {
-                list.push(mut out, b'0')
+                push(mut out, b'0')
             }
         } else {
             for i in 0u64 .. int_digits {
-                list.push(mut out, digits[i])
+                push(mut out, digits[start + i])
             }
-            list.push(mut out, b'.')
+            push(mut out, b'.')
             for i in int_digits .. dlen {
-                list.push(mut out, digits[i])
+                push(mut out, digits[start + i])
             }
         }
     } else {
-        list.append(mut out, b"0.")
+        append(mut out, "0.")
         let zeros: u64 = int.narrow(-exp - 1)
         for _ in 0u64 .. zeros {
-            list.push(mut out, b'0')
+            push(mut out, b'0')
         }
         for i in 0u64 .. dlen {
-            list.push(mut out, digits[i])
+            push(mut out, digits[start + i])
         }
     }
 }
 
-fn push_indent(mut out: Bytes, level: u64, opts: FormatOptions) {
-    if opts.use_tab {
-        for _ in 0u64 .. level {
-            list.push(mut out, b'\t')
-        }
+fn push_indent[T](mut out: T, level: u64, opts: FormatOptions, append: fn(mut T, String)) {
+    let block = if opts.use_tab {
+        "\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t"
     } else {
-        let spaces = level * opts.indent
-        for _ in 0u64 .. spaces {
-            list.push(mut out, b' ')
-        }
+        "                                "
+    }
+    let mut left = if opts.use_tab {
+        level
+    } else {
+        level * opts.indent
+    }
+    let width = string.byte_len(block)
+    while left >= width {
+        append(mut out, block)
+        left -= width
+    }
+    if left != 0 {
+        append(mut out, string.slice(block, 0, left))
     }
 }
 
 pub fn write_json_value(mut out: Bytes, v: Value, opts: FormatOptions, level: u64) {
+    write_value(mut out, v, opts, level, append_text, push_byte)
+}
+
+fn write_value[T](
+    mut out: T,
+    v: Value,
+    opts: FormatOptions,
+    level: u64,
+    append: fn(mut T, String),
+    push: fn(mut T, u8),
+) {
     match v {
-        Null => list.append(mut out, b"null"),
-        Bool(true) => list.append(mut out, b"true"),
-        Bool(false) => list.append(mut out, b"false"),
-        Num(x) => write_jq_number(mut out, x),
-        Str(s) => write_json_string(mut out, s, opts.ascii),
+        Null => append(mut out, "null"),
+        Bool(true) => append(mut out, "true"),
+        Bool(false) => append(mut out, "false"),
+        Num(x) => write_number(mut out, x, append, push),
+        Str(s) => write_quoted(mut out, s, opts.ascii, append, push),
         Arr(xs) => {
             if level > JSON_MAX_DEPTH {
-                list.append(mut out, b"<skipped: too deep>")
+                append(mut out, "<skipped: too deep>")
                 return
             }
             let n = list.len(xs)
             if n == 0 {
-                list.append(mut out, b"[]")
+                append(mut out, "[]")
                 return
             }
-            list.push(mut out, b'[')
+            push(mut out, b'[')
             for i in 0u64 .. n {
                 if i > 0 {
-                    list.push(mut out, b',')
+                    push(mut out, b',')
                 }
                 if !opts.compact {
-                    list.push(mut out, b'\n')
-                    push_indent(mut out, level + 1, opts)
+                    push(mut out, b'\n')
+                    push_indent(mut out, level + 1, opts, append)
                 }
-                write_json_value(mut out, xs[i], opts, level + 1)
+                write_value(mut out, xs[i], opts, level + 1, append, push)
             }
             if !opts.compact {
-                list.push(mut out, b'\n')
-                push_indent(mut out, level, opts)
+                push(mut out, b'\n')
+                push_indent(mut out, level, opts, append)
             }
-            list.push(mut out, b']')
+            push(mut out, b']')
         },
         Obj(o) => {
             if level > JSON_MAX_DEPTH {
-                list.append(mut out, b"<skipped: too deep>")
+                append(mut out, "<skipped: too deep>")
                 return
             }
             let n = list.len(o.entries)
             if n == 0 {
-                list.append(mut out, b"{}")
+                append(mut out, "{}")
                 return
             }
-            list.push(mut out, b'{')
-            if opts.sort_keys {
-                let order_idx = obj_sorted_indices(o)
-                for i in 0u64 .. n {
-                    if i > 0 {
-                        list.push(mut out, b',')
-                    }
-                    if !opts.compact {
-                        list.push(mut out, b'\n')
-                        push_indent(mut out, level + 1, opts)
-                    }
-                    let idx = order_idx[i]
-                    write_json_string(mut out, o.entries[idx].key, opts.ascii)
-                    if opts.compact {
-                        list.push(mut out, b':')
-                    } else {
-                        list.append(mut out, b": ")
-                    }
-                    write_json_value(mut out, o.entries[idx].val, opts, level + 1)
-                }
+            push(mut out, b'{')
+            let order = if opts.sort_keys {
+                obj_sorted_indices(o)
             } else {
-                for i in 0u64 .. n {
-                    if i > 0 {
-                        list.push(mut out, b',')
-                    }
-                    if !opts.compact {
-                        list.push(mut out, b'\n')
-                        push_indent(mut out, level + 1, opts)
-                    }
-                    write_json_string(mut out, o.entries[i].key, opts.ascii)
-                    if opts.compact {
-                        list.push(mut out, b':')
-                    } else {
-                        list.append(mut out, b": ")
-                    }
-                    write_json_value(mut out, o.entries[i].val, opts, level + 1)
+                list.new()
+            }
+            for i in 0u64 .. n {
+                if i > 0 {
+                    push(mut out, b',')
                 }
+                if !opts.compact {
+                    push(mut out, b'\n')
+                    push_indent(mut out, level + 1, opts, append)
+                }
+                let idx = if opts.sort_keys {
+                    order[i]
+                } else {
+                    i
+                }
+                write_quoted(mut out, o.entries[idx].key, opts.ascii, append, push)
+                append(
+                    mut out,
+                    if opts.compact {
+                        ":"
+                    } else {
+                        ": "
+                    },
+                )
+                write_value(mut out, o.entries[idx].val, opts, level + 1, append, push)
             }
             if !opts.compact {
-                list.push(mut out, b'\n')
-                push_indent(mut out, level, opts)
+                push(mut out, b'\n')
+                push_indent(mut out, level, opts, append)
             }
-            list.push(mut out, b'}')
+            push(mut out, b'}')
         },
     }
 }
@@ -890,19 +934,22 @@ pub fn write_output_value(mut out: Bytes, v: Value, opts: FormatOptions) {
 }
 
 pub fn format_compact(v: Value) -> String {
-    let mut out: Bytes = list.new()
-    write_json_value(mut out, v, compact_format_options(), 0)
-    match string.from_utf8(take out) {
-        Ok(take s) => take s,
-        Error(take bad) => string.lossy_utf8(bad),
-    }
+    format_value(v, compact_format_options())
 }
 
 pub fn format_value(v: Value, opts: FormatOptions) -> String {
-    let mut out: Bytes = list.new()
-    write_output_value(mut out, v, opts)
-    match string.from_utf8(take out) {
-        Ok(take s) => take s,
-        Error(take bad) => string.lossy_utf8(bad),
+    let capacity = match v {
+        Str(s) => {
+            if opts.raw {
+                return string.from(s)
+            }
+            string.byte_len(s) + 2
+        },
+        Arr(xs) => 16 + list.len(xs) * 8,
+        Obj(o) => 16 + list.len(o.entries) * 16,
+        _ => 24,
     }
+    let mut out = string.with_capacity(capacity)
+    write_value(mut out, v, opts, 0, append_string, push_ascii)
+    take out
 }
