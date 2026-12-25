@@ -11,10 +11,14 @@ pub type ObjData: shareable {
 pub type Value: shareable =
     Null
     | Bool(bool)
-    | Num(f64)
+    | Num(f64, String)
     | Str(String)
     | Arr(Rc[List[Value]])
     | Obj(ObjData)
+
+pub fn number(x: f64) -> Value {
+    Num(x, "")
+}
 
 pub fn array(take items: List[Value]) -> Value {
     Arr(rc.new(take items))
@@ -140,7 +144,7 @@ pub fn val_clone(v: Value) -> Value {
     match v {
         Null => Null,
         Bool(b) => Bool(b),
-        Num(n) => Num(n),
+        Num(n, text) => Num(n, clone(text)),
         Str(s) => Str(clone(s)),
         Arr(xs) => Arr(rc.share(xs)),
         Obj(o) => Obj(obj_clone(o)),
@@ -159,7 +163,7 @@ pub fn val_type_name(v: Value) -> String noalloc {
     match v {
         Null => "null",
         Bool(_) => "boolean",
-        Num(_) => "number",
+        Num(_, _) => "number",
         Str(_) => "string",
         Arr(_) => "array",
         Obj(_) => "object",
@@ -171,7 +175,7 @@ pub fn type_rank(v: Value) -> u8 noalloc {
         Null => 0,
         Bool(false) => 1,
         Bool(true) => 2,
-        Num(_) => 3,
+        Num(_, _) => 3,
         Str(_) => 4,
         Arr(_) => 5,
         Obj(_) => 6,
@@ -224,8 +228,8 @@ fn val_eq_depth(a: Value, b: Value, depth: u64) -> Result[bool, String] {
             Bool(y) => Ok(x == y),
             _ => Ok(false),
         },
-        Num(x) => match view b {
-            Num(y) => {
+        Num(x, _) => match view b {
+            Num(y, _) => {
                 if float.is_nan(x) || float.is_nan(y) {
                     Ok(false)
                 } else {
@@ -321,8 +325,8 @@ fn val_cmp_depth(a: Value, b: Value, depth: u64) -> Result[Order, String] {
     match view a {
         Null => Ok(Equal),
         Bool(_) => Ok(Equal),
-        Num(x) => match view b {
-            Num(y) => {
+        Num(x, _) => match view b {
+            Num(y, _) => {
                 let nx = float.is_nan(x)
                 let ny = float.is_nan(y)
                 if nx && ny {
@@ -417,8 +421,8 @@ fn val_contains_depth(a: Value, b: Value, depth: u64) -> Result[bool, String] {
             Bool(y) => return Ok(x == y),
             _ => {},
         },
-        Num(x) => match view b {
-            Num(y) => {
+        Num(x, _) => match view b {
+            Num(y, _) => {
                 if float.is_nan(x) || float.is_nan(y) {
                     return Ok(false)
                 } else {
@@ -550,9 +554,9 @@ pub fn val_add_into(mut acc: Value, b: Value) -> Result[(), String] {
             acc = val_clone(b)
             return Ok(())
         },
-        Num(x) => {
-            if let Num(y) = view b {
-                acc = Num(x + y)
+        Num(x, _) => {
+            if let Num(y, _) = view b {
+                acc = number(x + y)
                 return Ok(())
             }
         },
@@ -615,7 +619,7 @@ pub fn val_add(a: Value, b: Value) -> Result[Value, String] {
     match (a, b) {
         (Null, x) => Ok(val_clone(x)),
         (x, Null) => Ok(val_clone(x)),
-        (Num(x), Num(y)) => Ok(Num(x + y)),
+        (Num(x, _), Num(y, _)) => Ok(number(x + y)),
         (Str(x), Str(y)) => {
             let mut out = string.with_capacity(string.byte_len(x) + string.byte_len(y))
             string.push(mut out, x)
@@ -641,7 +645,7 @@ pub fn val_add(a: Value, b: Value) -> Result[Value, String] {
 
 pub fn val_sub(a: Value, b: Value) -> Result[Value, String] {
     match (a, b) {
-        (Num(x), Num(y)) => Ok(Num(x - y)),
+        (Num(x, _), Num(y, _)) => Ok(number(x - y)),
         (Arr(xs), Arr(ys)) => {
             let mut out: List[Value] = list.new()
             for i in 0u64 .. list.len(xs) {
@@ -697,9 +701,9 @@ fn repeat_str(s: String, n: f64) -> Result[Value, String] {
 
 pub fn val_mul(a: Value, b: Value) -> Result[Value, String] {
     match (a, b) {
-        (Num(x), Num(y)) => Ok(Num(x * y)),
-        (Str(s), Num(n)) => repeat_str(s, n),
-        (Num(n), Str(s)) => repeat_str(s, n),
+        (Num(x, _), Num(y, _)) => Ok(number(x * y)),
+        (Str(s), Num(n, _)) => repeat_str(s, n),
+        (Num(n, _), Str(s)) => repeat_str(s, n),
         (Obj(ox), Obj(oy)) => Ok(Obj(obj_merge_recursive(ox, oy)?)),
         _ => Error(
             "\(val_type_name(a)) (\(val_preview(a))) and \(val_type_name(b)) (\(val_preview(b))) cannot be multiplied",
@@ -757,13 +761,13 @@ pub fn split_string(s: String, sep: String) -> List[Value] {
 
 pub fn val_div(a: Value, b: Value) -> Result[Value, String] {
     match (a, b) {
-        (Num(x), Num(y)) => {
+        (Num(x, _), Num(y, _)) => {
             if float.eq(y, 0.0) {
                 Error(
                     "\(val_type_name(a)) (\(val_preview(a))) and \(val_type_name(b)) (\(val_preview(b))) cannot be divided because the divisor is zero",
                 )
             } else {
-                Ok(Num(x / y))
+                Ok(number(x / y))
             }
         },
         (Str(s), Str(sep)) => {
@@ -781,9 +785,9 @@ pub fn val_div(a: Value, b: Value) -> Result[Value, String] {
 
 pub fn val_mod(a: Value, b: Value) -> Result[Value, String] {
     match (a, b) {
-        (Num(x), Num(y)) => {
+        (Num(x, _), Num(y, _)) => {
             if float.is_nan(x) || float.is_nan(y) {
-                return Ok(Num(f64_nan()))
+                return Ok(number(f64_nan()))
             }
             if float.eq(y, 0.0) {
                 return Error(
@@ -798,10 +802,10 @@ pub fn val_mod(a: Value, b: Value) -> Result[Value, String] {
                 )
             }
             if xi == -9223372036854775808i64 && yi == -1i64 {
-                return Ok(Num(0.0))
+                return Ok(number(0.0))
             }
             let r = xi % yi
-            Ok(Num(float.from_int(r)))
+            Ok(number(float.from_int(r)))
         },
         _ => Error(
             "\(val_type_name(a)) (\(val_preview(a))) and \(val_type_name(b)) (\(val_preview(b))) cannot be divided (remainder)",
@@ -832,7 +836,7 @@ pub fn clamp_to_i64(x: f64) -> i64 noalloc {
 
 pub fn val_neg(a: Value) -> Result[Value, String] {
     match a {
-        Num(x) => Ok(Num(-x)),
+        Num(x, text) => Ok(Num(-x, clone(text))),
         _ => Error("\(val_type_name(a)) (\(val_preview(a))) cannot be negated"),
     }
 }

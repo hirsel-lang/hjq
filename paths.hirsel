@@ -8,7 +8,7 @@ pub fn normalize_slice_bound(
 ) -> Result[i64, EvalError] {
     match v {
         Null => Ok(default_val),
-        Num(x) => {
+        Num(x, _) => {
             if float.is_nan(x) {
                 return Ok(default_val)
             }
@@ -104,7 +104,7 @@ pub fn val_index_dynamic(base: Value, idx: Value) -> Result[Value, EvalError] {
     match view base {
         Null => match view idx {
             Str(_) => return Ok(Null),
-            Num(_) => return Ok(Null),
+            Num(_, _) => return Ok(Null),
             _ => {},
         },
         Obj(o) => {
@@ -116,7 +116,7 @@ pub fn val_index_dynamic(base: Value, idx: Value) -> Result[Value, EvalError] {
             }
         },
         Arr(xs) => match view idx {
-            Num(x) => {
+            Num(x, _) => {
                 if float.is_nan(x) || !float.is_finite(x) {
                     return Ok(Null)
                 }
@@ -196,7 +196,7 @@ fn getpath_borrow(cur: Value, path: List[Value], idx: u64) -> Result[Value, Eval
                 "Cannot index \(val_type_name(cur)) with string (\(val_preview(Str(clone(k)))))",
             )),
         },
-        Num(x) => match cur {
+        Num(x, _) => match cur {
             Null => getpath_borrow(Null, path, idx + 1),
             Arr(xs) => {
                 if float.is_nan(x) || !float.is_finite(x) {
@@ -218,7 +218,7 @@ fn getpath_borrow(cur: Value, path: List[Value], idx: u64) -> Result[Value, Eval
                 }
             },
             _ => Error(runtime_err(
-                "Cannot index \(val_type_name(cur)) with number (\(val_preview(Num(x))))",
+                "Cannot index \(val_type_name(cur)) with number (\(val_preview(number(x))))",
             )),
         },
         Obj(so) => {
@@ -311,7 +311,7 @@ fn setpath_mut_rec(
                 "Cannot index \(val_type_name(root)) with string (\(val_preview(Str(clone(k)))))",
             )),
         },
-        Num(x) => {
+        Num(x, _) => {
             if float.is_nan(x) {
                 return Error(runtime_err("Cannot set array element at NaN index"))
             }
@@ -519,7 +519,7 @@ fn add_at_path_mut_rec(
                 "Cannot index \(val_type_name(root)) with string (\(val_preview(Str(clone(k)))))",
             )),
         },
-        Num(x) => {
+        Num(x, _) => {
             if float.is_nan(x) {
                 return Error(runtime_err("Cannot set array element at NaN index"))
             }
@@ -630,7 +630,7 @@ fn delpath_one_mut(mut root: Value, path: List[Value], idx: u64) -> Result[(), E
             },
             _ => Error(runtime_err("Cannot delete string field from \(val_type_name(root))")),
         },
-        Num(x) => {
+        Num(x, _) => {
             if float.is_nan(x) || !float.is_finite(x) {
                 return Ok(())
             }
@@ -726,9 +726,9 @@ fn normalize_path_borrow(cur: Value, path: List[Value], idx: u64, mut out: List[
     }
     match view cur {
         Arr(xs) => {
-            if let Num(x) = view path[idx] {
+            if let Num(x, _) = view path[idx] {
                 if float.is_nan(x) || !float.is_finite(x) {
-                    list.push(mut out, Num(x))
+                    list.push(mut out, number(x))
                     normalize_path_borrow(Null, path, idx + 1, mut out)
                 } else {
                     let n: i64 = int.narrow(list.len(xs))
@@ -741,7 +741,7 @@ fn normalize_path_borrow(cur: Value, path: List[Value], idx: u64, mut out: List[
                     } else {
                         raw_i
                     }
-                    list.push(mut out, Num(float.from_int(eff)))
+                    list.push(mut out, number(float.from_int(eff)))
                     if eff >= 0 && eff < n {
                         normalize_path_borrow(xs[int.narrow(eff)], path, idx + 1, mut out)
                     } else {
@@ -876,7 +876,7 @@ pub fn find_substr_indices(hay: String, needle: String) -> List[Value] {
             }
         }
         if matched {
-            list.push(mut out, Num(float.from_int(char_i)))
+            list.push(mut out, number(float.from_int(char_i)))
         }
         let (_, w) = decode_utf8_at(hb, byte_i)
         byte_i += w
@@ -901,7 +901,7 @@ pub fn find_subarray_indices(hay: List[Value], needle: List[Value]) -> List[Valu
             }
         }
         if matched {
-            list.push(mut out, Num(float.from_int(i)))
+            list.push(mut out, number(float.from_int(i)))
         }
     }
     take out

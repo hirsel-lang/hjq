@@ -34,7 +34,7 @@ pub type TokKind =
     | TkSlashAssign
     | TkPercentAssign
     | TkAltAssign
-    | TkNum(f64)
+    | TkNum(f64, String)
     | TkStr(String)
     | TkStrStart(String)
     | TkStrMid(String)
@@ -281,7 +281,7 @@ fn lex_number(mut l: Lexer) -> Result[Token, CompileError] {
         Error(OutOfRange) => f64_inf(),
         Error(_) => return Error(compile_err("Invalid numeric literal", start_line, start_col)),
     }
-    Ok(Token(kind: TkNum(val), line: start_line, col: start_col))
+    Ok(Token(kind: TkNum(val, decimal_text(s)), line: start_line, col: start_col))
 }
 
 fn lex_ident_text(mut l: Lexer) -> String {

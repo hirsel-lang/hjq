@@ -364,7 +364,7 @@ fn emit_all_paths(
         Arr(xs) => {
             for i in 0u64 .. list.len(xs) {
                 let mut child = val_clone_list(prefix)
-                list.push(mut child, Num(float.from_int(i)))
+                list.push(mut child, number(float.from_int(i)))
                 let is_leaf = match view xs[i] {
                     Arr(_) | Obj(_) => false,
                     _ => true,
@@ -558,7 +558,7 @@ pub fn eval_builtin(
     if name == "halt_error" && arity == 1 {
         let nv = eval_single(prog, args[0], input, env, mut st)?
         let code: u8 = match nv {
-            Num(x) => int.truncate(clamp_to_i64(x)),
+            Num(x, _) => int.truncate(clamp_to_i64(x)),
             _ => 5,
         }
         return Error(HaltErr(code, Some(val_clone(input))))
@@ -607,7 +607,7 @@ pub fn eval_builtin(
     }
     if name == "input_line_number" && arity == 0 {
         let ln = st.input_line_number
-        return emit(mut st, Num(float.from_int(ln)))
+        return emit(mut st, number(float.from_int(ln)))
     }
     if name == "input_filename" && arity == 0 {
         let filename = match view st.input_filename {
@@ -621,17 +621,17 @@ pub fn eval_builtin(
     }
     if name == "length" && arity == 0 {
         return match input {
-            Null => emit(mut st, Num(0.0)),
-            Str(s) => emit(mut st, Num(float.from_int(str_char_len(s)))),
-            Arr(xs) => emit(mut st, Num(float.from_int(list.len(xs)))),
-            Obj(o) => emit(mut st, Num(float.from_int(list.len(o.entries)))),
-            Num(x) => emit(mut st, Num(float.abs(x))),
+            Null => emit(mut st, number(0.0)),
+            Str(s) => emit(mut st, number(float.from_int(str_char_len(s)))),
+            Arr(xs) => emit(mut st, number(float.from_int(list.len(xs)))),
+            Obj(o) => emit(mut st, number(float.from_int(list.len(o.entries)))),
+            Num(x, text) => emit(mut st, Num(float.abs(x), clone(text))),
             Bool(_) => Error(runtime_err("boolean (\(val_preview(input))) has no length")),
         }
     }
     if name == "utf8bytelength" && arity == 0 {
         return match input {
-            Str(s) => emit(mut st, Num(float.from_int(string.byte_len(s)))),
+            Str(s) => emit(mut st, number(float.from_int(string.byte_len(s)))),
             _ => Error(runtime_err(
                 "\(val_type_name(input)) (\(val_preview(input))) only strings have UTF-8 byte length",
             )),
@@ -662,23 +662,23 @@ pub fn eval_builtin(
         return Ok(FlowNext)
     }
     if name == "numbers" && arity == 0 {
-        if let Num(_) = input {
+        if let Num(_, _) = input {
             return emit(mut st, val_clone(input))
         }
         return Ok(FlowNext)
     }
     if name == "normals" && arity == 0 {
-        if let Num(x) = input {
+        if let Num(x, _) = input {
             if float.is_normal(x) {
-                return emit(mut st, Num(x))
+                return emit(mut st, val_clone(input))
             }
         }
         return Ok(FlowNext)
     }
     if name == "finites" && arity == 0 {
-        if let Num(x) = input {
+        if let Num(x, _) = input {
             if float.is_finite(x) {
-                return emit(mut st, Num(x))
+                return emit(mut st, val_clone(input))
             }
         }
         return Ok(FlowNext)
@@ -709,33 +709,33 @@ pub fn eval_builtin(
     }
     if name == "isnan" && arity == 0 {
         return match input {
-            Num(x) => emit(mut st, Bool(float.is_nan(x))),
+            Num(x, _) => emit(mut st, Bool(float.is_nan(x))),
             _ => emit(mut st, Bool(false)),
         }
     }
     if name == "isinfinite" && arity == 0 {
         return match input {
-            Num(x) => emit(mut st, Bool(float.is_infinite(x))),
+            Num(x, _) => emit(mut st, Bool(float.is_infinite(x))),
             _ => emit(mut st, Bool(false)),
         }
     }
     if name == "isfinite" && arity == 0 {
         return match input {
-            Num(x) => emit(mut st, Bool(float.is_finite(x))),
+            Num(x, _) => emit(mut st, Bool(float.is_finite(x))),
             _ => emit(mut st, Bool(false)),
         }
     }
     if name == "isnormal" && arity == 0 {
         return match input {
-            Num(x) => emit(mut st, Bool(float.is_normal(x))),
+            Num(x, _) => emit(mut st, Bool(float.is_normal(x))),
             _ => emit(mut st, Bool(false)),
         }
     }
     if name == "infinite" && arity == 0 {
-        return emit(mut st, Num(f64_inf()))
+        return emit(mut st, number(f64_inf()))
     }
     if name == "nan" && arity == 0 {
-        return emit(mut st, Num(f64_nan()))
+        return emit(mut st, number(f64_nan()))
     }
     if name == "keys" && arity == 0 {
         return match input {
@@ -743,7 +743,7 @@ pub fn eval_builtin(
                 let n = list.len(xs)
                 let mut out: List[Value] = list.with_capacity(n)
                 for i in 0u64 .. n {
-                    list.push(mut out, Num(float.from_int(i)))
+                    list.push(mut out, number(float.from_int(i)))
                 }
                 emit(mut st, array(take out))
             },
@@ -764,7 +764,7 @@ pub fn eval_builtin(
                 let n = list.len(xs)
                 let mut out: List[Value] = list.with_capacity(n)
                 for i in 0u64 .. n {
-                    list.push(mut out, Num(float.from_int(i)))
+                    list.push(mut out, number(float.from_int(i)))
                 }
                 emit(mut st, array(take out))
             },
@@ -784,7 +784,7 @@ pub fn eval_builtin(
         for i in 0u64 .. list.len(keys) {
             let res = match (view input, view keys[i]) {
                 (Obj(o), Str(k)) => obj_has(o, k),
-                (Arr(xs), Num(x)) => {
+                (Arr(xs), Num(x, _)) => {
                     if float.is_nan(x) || !float.is_finite(x) {
                         false
                     } else {
@@ -815,7 +815,7 @@ pub fn eval_builtin(
         for i in 0u64 .. list.len(containers) {
             let res = match (view containers[i], view input) {
                 (Obj(o), Str(k)) => obj_has(o, k),
-                (Arr(xs), Num(x)) => {
+                (Arr(xs), Num(x, _)) => {
                     if float.is_nan(x) || !float.is_finite(x) {
                         false
                     } else {
@@ -964,7 +964,7 @@ pub fn eval_builtin(
                 let mut out: List[Value] = list.with_capacity(n)
                 for i in 0u64 .. n {
                     let mut e = obj_empty()
-                    obj_set(mut e, "key", Num(float.from_int(i)))
+                    obj_set(mut e, "key", number(float.from_int(i)))
                     obj_set(mut e, "value", val_clone(xs[i]))
                     list.push(mut out, Obj(take e))
                 }
@@ -1255,7 +1255,7 @@ pub fn eval_builtin(
         }
         let depths = eval_collect(prog, args[0], input, env, mut st)?
         for i in 0u64 .. list.len(depths) {
-            let Num(d) = view depths[i] else {
+            let Num(d, _) = view depths[i] else {
                 return Error(runtime_err("flatten depth must be a number"))
             }
             if float.lt(d, 0.0) {
@@ -1531,7 +1531,7 @@ pub fn eval_builtin(
                 Some(idx) => float.from_int(idx),
                 None => -1.0 - float.from_int(lo),
             }
-            let fl = emit(mut st, Num(out_n))?
+            let fl = emit(mut st, number(out_n))?
             if fl != FlowNext {
                 return Ok(fl)
             }
@@ -1579,7 +1579,7 @@ pub fn eval_builtin(
                     let mut out: List[Value] = list.new()
                     for j in 0u64 .. list.len(hay) {
                         if val_eq(hay[j], elem) {
-                            list.push(mut out, Num(float.from_int(j)))
+                            list.push(mut out, number(float.from_int(j)))
                         }
                     }
                     take out
@@ -1662,7 +1662,7 @@ pub fn eval_builtin(
         }
         let ns = eval_collect(prog, args[0], input, env, mut st)?
         for ni in 0u64 .. list.len(ns) {
-            let Num(x) = view ns[ni] else {
+            let Num(x, _) = view ns[ni] else {
                 return Error(runtime_err("combinations/1 count must be a number"))
             }
             let cnt = clamp_to_i64(x)
@@ -1685,12 +1685,12 @@ pub fn eval_builtin(
     if name == "range" && arity == 1 {
         let ends = eval_collect(prog, args[0], input, env, mut st)?
         for ei in 0u64 .. list.len(ends) {
-            let Num(upto) = view ends[ei] else {
+            let Num(upto, _) = view ends[ei] else {
                 return Error(runtime_err("Range bounds must be numeric"))
             }
             let mut cur: f64 = 0.0
             while float.lt(cur, upto) {
-                let fl = emit(mut st, Num(cur))?
+                let fl = emit(mut st, number(cur))?
                 if fl != FlowNext {
                     return Ok(fl)
                 }
@@ -1704,12 +1704,12 @@ pub fn eval_builtin(
         let ends = eval_collect(prog, args[1], input, env, mut st)?
         for si in 0u64 .. list.len(starts) {
             for ei in 0u64 .. list.len(ends) {
-                let (Num(from), Num(upto)) = (view starts[si], view ends[ei]) else {
+                let (Num(from, _), Num(upto, _)) = (view starts[si], view ends[ei]) else {
                     return Error(runtime_err("Range bounds must be numeric"))
                 }
                 let mut cur = from
                 while float.lt(cur, upto) {
-                    let fl = emit(mut st, Num(cur))?
+                    let fl = emit(mut st, number(cur))?
                     if fl != FlowNext {
                         return Ok(fl)
                     }
@@ -1727,9 +1727,9 @@ pub fn eval_builtin(
             for ei in 0u64 .. list.len(ends) {
                 for bi in 0u64 .. list.len(steps) {
                     let (
-                        Num(from),
-                        Num(upto),
-                        Num(step),
+                        Num(from, _),
+                        Num(upto, _),
+                        Num(step, _),
                     ) = (view starts[si], view ends[ei], view steps[bi]) else {
                         return Error(runtime_err("Range bounds must be numeric"))
                     }
@@ -1739,7 +1739,7 @@ pub fn eval_builtin(
                     let mut cur = from
                     if float.gt(step, 0.0) {
                         while float.lt(cur, upto) {
-                            let fl = emit(mut st, Num(cur))?
+                            let fl = emit(mut st, number(cur))?
                             if fl != FlowNext {
                                 return Ok(fl)
                             }
@@ -1747,7 +1747,7 @@ pub fn eval_builtin(
                         }
                     } else {
                         while float.gt(cur, upto) {
-                            let fl = emit(mut st, Num(cur))?
+                            let fl = emit(mut st, number(cur))?
                             if fl != FlowNext {
                                 return Ok(fl)
                             }
@@ -1760,7 +1760,7 @@ pub fn eval_builtin(
         return Ok(FlowNext)
     }
     if name == "first" && arity == 0 {
-        let v = val_index_dynamic(input, Num(0.0))?
+        let v = val_index_dynamic(input, number(0.0))?
         return emit(mut st, take v)
     }
     if name == "first" && arity == 1 {
@@ -1790,7 +1790,7 @@ pub fn eval_builtin(
         return Ok(fl)
     }
     if name == "last" && arity == 0 {
-        let v = val_index_dynamic(input, Num(-1.0))?
+        let v = val_index_dynamic(input, number(-1.0))?
         return emit(mut st, take v)
     }
     if name == "last" && arity == 1 {
@@ -1828,7 +1828,7 @@ pub fn eval_builtin(
     if name == "nth" && arity == 2 {
         let ns = eval_collect(prog, args[0], input, env, mut st)?
         for i in 0u64 .. list.len(ns) {
-            let Num(x) = view ns[i] else {
+            let Num(x, _) = view ns[i] else {
                 return Error(runtime_err("nth index must be a number"))
             }
             let target = clamp_to_i64(x)
@@ -1870,7 +1870,7 @@ pub fn eval_builtin(
     if name == "limit" && arity == 2 {
         let ns = eval_collect(prog, args[0], input, env, mut st)?
         for i in 0u64 .. list.len(ns) {
-            let Num(x) = view ns[i] else {
+            let Num(x, _) = view ns[i] else {
                 return Error(runtime_err("limit count must be a number"))
             }
             let lim = clamp_to_i64(x)
@@ -1916,7 +1916,7 @@ pub fn eval_builtin(
     if name == "skip" && arity == 2 {
         let ns = eval_collect(prog, args[0], input, env, mut st)?
         for i in 0u64 .. list.len(ns) {
-            let Num(x) = view ns[i] else {
+            let Num(x, _) = view ns[i] else {
                 return Error(runtime_err("skip count must be a number"))
             }
             let sk = clamp_to_i64(x)

@@ -360,7 +360,98 @@ fn match_word(raw: Bytes, at: u64, word: String) -> bool noalloc {
     true
 }
 
-fn parse_json_number(raw: Bytes, mut at: u64) -> Result[f64, String] {
+fn decimal_text(s: String) -> String {
+    let b = string.as_bytes(s)
+    let n = list.len(b)
+    let start: u64 = if b[0] == b'-' {
+        1
+    } else {
+        0
+    }
+    let mut i = start
+    let mut dot = n
+    let mut first = n
+    while i < n && b[i] != b'e' && b[i] != b'E' {
+        if b[i] == b'.' {
+            dot = i
+        } else if b[i] != b'0' && first == n {
+            first = i
+        }
+        i += 1
+    }
+    if i == n {
+        if dot == n && n - start <= 15 {
+            return ""
+        }
+        if first < dot || n - dot <= 7 || (first < n && first - dot <= 6) {
+            return clone(string.slice(s, start, n))
+        }
+    }
+    let end = i
+    let mut scale: i64 = 0
+    if i < n {
+        i += 1
+        let negative = b[i] == b'-'
+        if negative || b[i] == b'+' {
+            i += 1
+        }
+        while i < n {
+            if scale > 999999999 {
+                return ""
+            }
+            scale = scale * 10 + int.widen(b[i] - b'0')
+            i += 1
+        }
+        if negative {
+            scale = -scale
+        }
+    }
+    if dot < end {
+        scale -= int.narrow(end - dot - 1)
+    }
+    let mut digits = string.new()
+    if first == n {
+        string.push(mut digits, "0")
+    } else if first < dot && dot < end {
+        string.push(mut digits, string.slice(s, first, dot))
+        string.push(mut digits, string.slice(s, dot + 1, end))
+    } else {
+        string.push(mut digits, string.slice(s, first, end))
+    }
+    let len = string.byte_len(digits)
+    let exp: i64 = scale + int.narrow(len) - 1
+    if exp > 999999999 || exp < -999999999 {
+        return ""
+    }
+    let mut out = string.new()
+    if scale > 0 || exp < -6 {
+        string.push(mut out, string.slice(digits, 0, 1))
+        if len > 1 {
+            string.push(mut out, ".")
+            string.push(mut out, string.slice(digits, 1, len))
+        }
+        if exp >= 0 {
+            string.push(mut out, "E+")
+        } else {
+            string.push(mut out, "E")
+        }
+        string.push(mut out, "\(exp)")
+    } else if exp < 0 {
+        string.push(mut out, "0.")
+        string.push_fill(mut out, '0', int.narrow(-exp - 1))
+        string.push(mut out, digits)
+    } else if scale < 0 {
+        let point: u64 = int.narrow(exp + 1)
+        string.push(mut out, string.slice(digits, 0, point))
+        string.push(mut out, ".")
+        string.push(mut out, string.slice(digits, point, len))
+    } else {
+        return take digits
+    }
+    take out
+}
+
+fn parse_json_number(raw: Bytes, mut at: u64) -> Result[Value, String] {
     let n = list.len(raw)
     let start = at
     let neg = at < n && raw[at] == b'-'
@@ -372,19 +463,19 @@ fn parse_json_number(raw: Bytes, mut at: u64) -> Result[f64, String] {
     if digits_start < n && (raw[digits_start] == b'N' || raw[digits_start] == b'n') {
         if match_word(raw, digits_start, "NaN") || match_word(raw, digits_start, "nan") {
             at = digits_start + 3
-            return Ok(f64_nan())
+            return Ok(number(f64_nan()))
         }
     }
     if digits_start < n && (raw[digits_start] == b'I' || raw[digits_start] == b'i') {
         if match_word(raw, digits_start, "Infinity") || match_word(raw, digits_start, "infinite") {
             at = digits_start + 8
-            return Ok(
+            return Ok(number(
                 if neg {
                     f64_neg_inf()
                 } else {
                     f64_inf()
                 },
-            )
+            ))
         }
     }
     at = digits_start
@@ -437,25 +528,24 @@ fn parse_json_number(raw: Bytes, mut at: u64) -> Result[f64, String] {
         }
         let v: f64 = float.from_int(acc)
         if neg {
-            return Ok(-v)
+            return Ok(number(-v))
         } else {
-            return Ok(v)
+            return Ok(number(v))
         }
     }
     let Some(s) = string.view_utf8(list.slice(raw, start, end)) else {
         return Error("Invalid numeric literal")
     }
-    match float.parse64(s) {
-        Ok(v) => Ok(v),
-        Error(OutOfRange) => Ok(
-            if neg {
-                f64_neg_inf()
-            } else {
-                f64_inf()
-            },
-        ),
-        Error(_) => Error("Invalid numeric literal"),
+    let nval = match float.parse64(s) {
+        Ok(v) => v,
+        Error(OutOfRange) => if neg {
+            f64_neg_inf()
+        } else {
+            f64_inf()
+        },
+        Error(_) => return Error("Invalid numeric literal"),
     }
+    Ok(Num(nval, decimal_text(s)))
 }
 
 const JSON_MAX_DEPTH: u64 = 10000
@@ -553,13 +643,12 @@ fn parse_json_value_depth(raw: Bytes, mut at: u64, depth: u64) -> Result[Value, 
             Ok(Null)
         } else if match_word(raw, at, "nan") {
             at += 3
-            Ok(Num(f64_nan()))
+            Ok(number(f64_nan()))
         } else {
             Error("Invalid literal")
         }
     } else if c == b'-' || (c >= b'0' && c <= b'9') || c == b'N' || c == b'I' || c == b'i' {
-        let num = parse_json_number(raw, mut at)?
-        Ok(Num(num))
+        parse_json_number(raw, mut at)
     } else {
         Error("Invalid numeric literal or unexpected character")
     }
@@ -845,7 +934,16 @@ fn write_value[T](
         Null => append(mut out, "null"),
         Bool(true) => append(mut out, "true"),
         Bool(false) => append(mut out, "false"),
-        Num(x) => write_number(mut out, x, append, push),
+        Num(x, text) => {
+            if string.byte_len(text) == 0 {
+                write_number(mut out, x, append, push)
+            } else {
+                if float.is_sign_negative(x) {
+                    push(mut out, b'-')
+                }
+                append(mut out, text)
+            }
+        },
         Str(s) => write_quoted(mut out, s, opts.ascii, append, push),
         Arr(xs) => {
             if level > JSON_MAX_DEPTH {

@@ -515,7 +515,7 @@ fn json_number_spellings_and_output_modes() {
         fail("number parse")
     }
     let numbers =
-        "0,-0,12,-12345,0.0001,1e-05,1.25e+17,null,1.7976931348623157e+308,-1.7976931348623157e+308"
+        "0,-0,12,-12345,0.0001,0.00001,1.25E+17,null,1.7976931348623157e+308,-1.7976931348623157e+308"
     if format_compact(v) != "{\"z\":[\(numbers)],\"a\":\"🙂\"}" {
         fail("number spelling \(format_compact(v))")
     }
@@ -577,5 +577,26 @@ fn shared_array_updates_are_isolated() {
         "reduce range(20) as $i ([1]; [.,.]) | [contains(.), contains([[2]]), first(.. | numbers)]",
         "null",
         ["[true,false,1]"],
+    )
+}
+
+@test
+fn decimal_literals_survive_until_arithmetic() {
+    expect_eq(
+        "select(.p > 1) | [.p,.q,(.p+0),(.q*2),(.p|tostring)]",
+        "{\"p\":4.010,\"q\":-2.300}",
+        ["[4.010,-2.300,4.01,-4.6,\"4.010\"]"],
+    )
+    expect_eq(
+        "[.[],1.230e-6,(\"12.300\" | tonumber), (0.50 | tojson | fromjson)]",
+        "[0.00,-0.00,1E-4,0.00000032,0.0000000,3e3,1.00200e2,12345678901234567890]",
+        [
+            "[0.00,-0.00,0.0001,3.2E-7,0E-7,3E+3,100.200,12345678901234567890,0.000001230,12.300,0.50]",
+        ],
+    )
+    expect_eq(
+        "[map(.), map(. == 1), @csv, join(\"|\")]",
+        "[1,1.0,1.00]",
+        ["[[1,1.0,1.00],[true,true,true],\"1,1.0,1.00\",\"1|1.0|1.00\"]"],
     )
 }

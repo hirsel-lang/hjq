@@ -535,9 +535,9 @@ pub fn eval_builtin_ext(
     }
     if name == "tonumber" && arity == 0 {
         return match input {
-            Num(x) => emit(mut st, Num(x)),
+            Num(_, _) => emit(mut st, val_clone(input)),
             Str(s) => match parse_json_str(s) {
-                Ok(Num(x)) => emit(mut st, Num(x)),
+                Ok(Num(x, take text)) => emit(mut st, Num(x, take text)),
                 _ => Error(runtime_err(
                     "string (\(val_preview(Str(clone(s))))) cannot be parsed as a number",
                 )),
@@ -602,7 +602,7 @@ pub fn eval_builtin_ext(
         let mut i = 0u64
         while i < n {
             let (cp, w) = decode_utf8_at(b, i)
-            list.push(mut out, Num(float.from_int(cp)))
+            list.push(mut out, number(float.from_int(cp)))
             i += w
         }
         return emit(mut st, array(take out))
@@ -613,7 +613,7 @@ pub fn eval_builtin_ext(
         }
         let mut out: Bytes = list.new()
         for i in 0u64 .. list.len(xs) {
-            let Num(x) = view xs[i] else {
+            let Num(x, _) = view xs[i] else {
                 return Error(runtime_err("number required in implode"))
             }
             let cp_i = clamp_to_i64(x)
@@ -664,7 +664,7 @@ pub fn eval_builtin_ext(
                 match view xs[i] {
                     Null => {},
                     Str(t) => string.push(mut out, t),
-                    Num(n) => string.push(mut out, format_compact(Num(n))),
+                    Num(_, _) => string.push(mut out, format_compact(xs[i])),
                     Bool(b) => string.push(
                         mut out,
                         if b {
@@ -797,14 +797,14 @@ pub fn eval_builtin_ext(
     }
     if name == "abs" && arity == 0 {
         return match input {
-            Num(x) => emit(mut st, Num(float.abs(x))),
+            Num(x, text) => emit(mut st, Num(float.abs(x), clone(text))),
             other => emit(mut st, val_clone(other)),
         }
     }
     if arity == 0 {
-        if let Num(x) = input {
+        if let Num(x, _) = input {
             if let Some(r) = eval_math_unary(name, x) {
-                return emit(mut st, Num(r))
+                return emit(mut st, number(r))
             }
         } else if name == "fabs"
             || name == "floor"
@@ -861,11 +861,11 @@ pub fn eval_builtin_ext(
         let ys = eval_collect(prog, args[1], input, env, mut st)?
         for xi in 0u64 .. list.len(xs) {
             for yi in 0u64 .. list.len(ys) {
-                let (Num(x), Num(y)) = (view xs[xi], view ys[yi]) else {
+                let (Num(x, _), Num(y, _)) = (view xs[xi], view ys[yi]) else {
                     return Error(runtime_err("\(name)/2 requires numeric arguments"))
                 }
                 if let Some(r) = eval_math_binary(name, x, y) {
-                    let fl = emit(mut st, Num(r))?
+                    let fl = emit(mut st, number(r))?
                     if fl != FlowNext {
                         return Ok(fl)
                     }
@@ -881,10 +881,14 @@ pub fn eval_builtin_ext(
         for xi in 0u64 .. list.len(xs) {
             for yi in 0u64 .. list.len(ys) {
                 for zi in 0u64 .. list.len(zs) {
-                    let (Num(x), Num(y), Num(z)) = (view xs[xi], view ys[yi], view zs[zi]) else {
+                    let (
+                        Num(x, _),
+                        Num(y, _),
+                        Num(z, _),
+                    ) = (view xs[xi], view ys[yi], view zs[zi]) else {
                         return Error(runtime_err("fma/3 requires numeric arguments"))
                     }
-                    let fl = emit(mut st, Num(float.mul_add(x, y, z)))?
+                    let fl = emit(mut st, number(float.mul_add(x, y, z)))?
                     if fl != FlowNext {
                         return Ok(fl)
                     }
@@ -895,19 +899,19 @@ pub fn eval_builtin_ext(
     }
     // Date / time builtins
     if (name == "gmtime" || name == "localtime") && arity == 0 {
-        let Num(secs) = input else {
+        let Num(secs, _) = input else {
             return Error(runtime_err("\(name)/0 requires parsed datetime inputs"))
         }
         let (y, m, d, h, mi, s, wd, yd) = epoch_to_tm_parts(secs)?
         let mut out: List[Value] = list.with_capacity(8)
-        list.push(mut out, Num(float.from_int(y)))
-        list.push(mut out, Num(float.from_int(m)))
-        list.push(mut out, Num(float.from_int(d)))
-        list.push(mut out, Num(float.from_int(h)))
-        list.push(mut out, Num(float.from_int(mi)))
-        list.push(mut out, Num(s))
-        list.push(mut out, Num(float.from_int(wd)))
-        list.push(mut out, Num(float.from_int(yd)))
+        list.push(mut out, number(float.from_int(y)))
+        list.push(mut out, number(float.from_int(m)))
+        list.push(mut out, number(float.from_int(d)))
+        list.push(mut out, number(float.from_int(h)))
+        list.push(mut out, number(float.from_int(mi)))
+        list.push(mut out, number(s))
+        list.push(mut out, number(float.from_int(wd)))
+        list.push(mut out, number(float.from_int(yd)))
         return emit(mut st, array(take out))
     }
     if name == "mktime" && arity == 0 {
@@ -918,12 +922,12 @@ pub fn eval_builtin_ext(
             return Error(runtime_err("mktime requires parsed datetime inputs"))
         }
         let (
-            Num(yf),
-            Num(mf),
-            Num(df),
-            Num(hf),
-            Num(mif),
-            Num(sf),
+            Num(yf, _),
+            Num(mf, _),
+            Num(df, _),
+            Num(hf, _),
+            Num(mif, _),
+            Num(sf, _),
         ) = (view xs[0], view xs[1], view xs[2], view xs[3], view xs[4], view xs[5]) else {
             return Error(runtime_err("mktime requires numeric datetime fields"))
         }
@@ -945,10 +949,10 @@ pub fn eval_builtin_ext(
         let norm_m = total_months - norm_y * 12 + 1
         let days = days_from_civil(norm_y, norm_m, 1) + (d - 1)
         let total_secs = days * 86400 + h * 3600 + mi * 60 + s
-        return emit(mut st, Num(float.from_int(total_secs)))
+        return emit(mut st, number(float.from_int(total_secs)))
     }
     if (name == "todate" || name == "todateiso8601") && arity == 0 {
-        let Num(secs) = input else {
+        let Num(secs, _) = input else {
             return Error(runtime_err("todate requires a numeric timestamp"))
         }
         let (y, m, d, h, mi, sf, wd, yd) = epoch_to_tm_parts(secs)?
@@ -961,7 +965,7 @@ pub fn eval_builtin_ext(
             return Error(runtime_err("fromdate requires a string"))
         }
         let ep = parse_iso8601_epoch(s)?
-        return emit(mut st, Num(ep))
+        return emit(mut st, number(ep))
     }
     if (name == "strftime" || name == "strflocaltime") && arity == 1 {
         let fmts = eval_collect(prog, args[0], input, env, mut st)?
@@ -970,7 +974,7 @@ pub fn eval_builtin_ext(
                 return Error(runtime_err("\(name)/1 requires a string format"))
             }
             let (y, m, d, h, mi, s, wd, yd) = match view input {
-                Num(secs) => {
+                Num(secs, _) => {
                     let (yy, mm, dd, hh, mmi, sf, wwd, yyd) = epoch_to_tm_parts(secs)?
                     (yy, mm, dd, hh, mmi, clamp_to_i64(sf), wwd, yyd)
                 },
@@ -979,12 +983,12 @@ pub fn eval_builtin_ext(
                         return Error(runtime_err("\(name)/1 requires parsed datetime inputs"))
                     }
                     let (
-                        Num(yf),
-                        Num(mf),
-                        Num(df),
-                        Num(hf),
-                        Num(mif),
-                        Num(sf),
+                        Num(yf, _),
+                        Num(mf, _),
+                        Num(df, _),
+                        Num(hf, _),
+                        Num(mif, _),
+                        Num(sf, _),
                     ) = (
                         view xs[0],
                         view xs[1],

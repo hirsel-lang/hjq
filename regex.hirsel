@@ -878,14 +878,14 @@ pub fn regex_match_to_value(re: CompiledRegex, hay_str: String, m: ReMatch) -> V
         let ge = m.slots[g * 2 + 1]
         let mut cap_obj = obj_empty()
         if gs == RE_NONE || ge == RE_NONE {
-            obj_set(mut cap_obj, "offset", Num(-1.0))
-            obj_set(mut cap_obj, "length", Num(0.0))
+            obj_set(mut cap_obj, "offset", number(-1.0))
+            obj_set(mut cap_obj, "length", number(0.0))
             obj_set(mut cap_obj, "string", Null)
         } else {
             let coff = byte_offset_to_char_index(hay_str, gs)
             let cend = byte_offset_to_char_index(hay_str, ge)
-            obj_set(mut cap_obj, "offset", Num(float.from_int(coff)))
-            obj_set(mut cap_obj, "length", Num(float.from_int(cend - coff)))
+            obj_set(mut cap_obj, "offset", number(float.from_int(coff)))
+            obj_set(mut cap_obj, "length", number(float.from_int(cend - coff)))
             obj_set(mut cap_obj, "string", Str(string.from(string.slice(hay_str, gs, ge))))
         }
         let gname_val = match view re.group_names[g - 1] {
@@ -896,8 +896,8 @@ pub fn regex_match_to_value(re: CompiledRegex, hay_str: String, m: ReMatch) -> V
         list.push(mut caps, Obj(take cap_obj))
     }
     let mut obj = obj_empty()
-    obj_set(mut obj, "offset", Num(float.from_int(off)))
-    obj_set(mut obj, "length", Num(float.from_int(end_c - off)))
+    obj_set(mut obj, "offset", number(float.from_int(off)))
+    obj_set(mut obj, "length", number(float.from_int(end_c - off)))
     obj_set(mut obj, "string", Str(take matched))
     obj_set(mut obj, "captures", array(take caps))
     Obj(take obj)

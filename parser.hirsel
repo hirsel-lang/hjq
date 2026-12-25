@@ -59,7 +59,7 @@ fn tok_clone(t: Token) -> Token {
         TkSlashAssign => TkSlashAssign,
         TkPercentAssign => TkPercentAssign,
         TkAltAssign => TkAltAssign,
-        TkNum(n) => TkNum(n),
+        TkNum(n, text) => TkNum(n, clone(text)),
         TkStr(s) => TkStr(clone(s)),
         TkStrStart(s) => TkStrStart(clone(s)),
         TkStrMid(s) => TkStrMid(clone(s)),
@@ -326,7 +326,7 @@ fn parse_pattern_single(mut p: Parser) -> Result[u64, CompileError] {
                         let _ = p_bump(mut p)
                         let ke = parse_pipe_level(mut p, true)?
                         match view p.exprs[ke] {
-                            ELitNull | ELitBool(_) | ELitNum(_) | EArr(_) | EObj(_) => {
+                            ELitNull | ELitBool(_) | ELitNum(_, _) | EArr(_) | EObj(_) => {
                                 return Error(compile_err(
                                     "Cannot use non-string constant as object key in destructuring",
                                     ktok.line,
@@ -629,8 +629,9 @@ fn parse_unary(mut p: Parser) -> Result[u64, CompileError] {
     if let TkMinus = p_cur(p).kind {
         let _ = p_bump(mut p)
         let inner = parse_unary(mut p)?
-        if let ELitNum(x) = p.exprs[inner] {
-            return Ok(p_add(mut p, ELitNum(-x)))
+        if let ELitNum(x, text) = view p.exprs[inner] {
+            let digits = clone(text)
+            return Ok(p_add(mut p, ELitNum(-x, take digits)))
         }
         return Ok(p_add(mut p, ENeg(inner)))
     }
@@ -774,7 +775,7 @@ fn is_const_non_string(p: Parser, id: u64) -> bool {
     match view p.exprs[id] {
         ELitNull => true,
         ELitBool(_) => true,
-        ELitNum(_) => true,
+        ELitNum(_, _) => true,
         EArr(_) => true,
         EObj(_) => true,
         _ => false,
@@ -986,9 +987,9 @@ fn parse_primary(mut p: Parser) -> Result[u64, CompileError] {
                 _ => Ok(p_add(mut p, EIdentity)),
             }
         },
-        TkNum(n) => {
+        TkNum(n, text) => {
             let _ = p_bump(mut p)
-            Ok(p_add(mut p, ELitNum(n)))
+            Ok(p_add(mut p, ELitNum(n, clone(text))))
         },
         TkStr(s) => {
             let _ = p_bump(mut p)
@@ -1172,10 +1173,10 @@ fn is_const_expr(exprs: List[Expr], id: u64) -> bool {
     match view exprs[id] {
         ELitNull => true,
         ELitBool(_) => true,
-        ELitNum(_) => true,
+        ELitNum(_, _) => true,
         ELitStr(_) => true,
         ENeg(inner) => match view exprs[inner] {
-            ELitNum(_) => true,
+            ELitNum(_, _) => true,
             _ => false,
         },
         EArr(None) => true,
@@ -1230,7 +1231,7 @@ fn validate_calls(
         ERecurse => Ok(()),
         ELitNull => Ok(()),
         ELitBool(_) => Ok(()),
-        ELitNum(_) => Ok(()),
+        ELitNum(_, _) => Ok(()),
         ELitStr(_) => Ok(()),
         EFormat(_) => Ok(()),
         EVar(name) => {

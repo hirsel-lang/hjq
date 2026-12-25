@@ -78,7 +78,7 @@ pub type Expr =
     | ERecurse
     | ELitNull
     | ELitBool(bool)
-    | ELitNum(f64)
+    | ELitNum(f64, String)
     | ELitStr(String)
     | EInterp(Option[FmtKind], List[StrPart])
     | EFormat(FmtKind)

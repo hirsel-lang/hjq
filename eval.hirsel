@@ -736,7 +736,7 @@ fn push_recurse_paths(v: Value, prefix: List[Value], mut out: List[List[Value]])
         Arr(xs) => {
             for i in 0u64 .. list.len(xs) {
                 let mut child = val_clone_list(prefix)
-                list.push(mut child, Num(float.from_int(i)))
+                list.push(mut child, number(float.from_int(i)))
                 push_recurse_paths(xs[i], child, mut out)
             }
         },
@@ -774,7 +774,7 @@ fn with_getpath_from(
             }
         },
         Arr(xs) => match view path[start] {
-            Num(x) => {
+            Num(x, _) => {
                 if float.is_nan(x) || !float.is_finite(x) {
                     return cb(Null)
                 }
@@ -915,19 +915,19 @@ fn eval_paths_into(
                                         list.push(mut out, take p)
                                         handled = true
                                     },
-                                    Num(x) => {
+                                    Num(x, _) => {
                                         let mut p = val_clone_list(base_paths[i])
-                                        list.push(mut p, Num(x))
+                                        list.push(mut p, number(x))
                                         list.push(mut out, take p)
                                         handled = true
                                     },
                                     _ => {},
                                 },
                                 Arr(xs) => {
-                                    if let Num(x) = view idx_vals[j] {
+                                    if let Num(x, _) = view idx_vals[j] {
                                         if float.is_nan(x) || !float.is_finite(x) {
                                             let mut p = val_clone_list(base_paths[i])
-                                            list.push(mut p, Num(x))
+                                            list.push(mut p, number(x))
                                             list.push(mut out, take p)
                                         } else {
                                             let n: i64 = int.narrow(list.len(xs))
@@ -941,7 +941,7 @@ fn eval_paths_into(
                                                 raw_i
                                             }
                                             let mut p = val_clone_list(base_paths[i])
-                                            list.push(mut p, Num(float.from_int(eff)))
+                                            list.push(mut p, number(float.from_int(eff)))
                                             list.push(mut out, take p)
                                         }
                                         handled = true
@@ -993,8 +993,8 @@ fn eval_paths_into(
                                 let sn = normalize_slice_bound(sv, n, 0, false)?
                                 let en = normalize_slice_bound(ev, n, n, true)?
                                 let mut so = obj_empty()
-                                obj_set(mut so, "start", Num(float.from_int(sn)))
-                                obj_set(mut so, "end", Num(float.from_int(en)))
+                                obj_set(mut so, "start", number(float.from_int(sn)))
+                                obj_set(mut so, "end", number(float.from_int(en)))
                                 let mut p = val_clone_list(base_paths[i])
                                 list.push(mut p, Obj(take so))
                                 list.push(mut out, take p)
@@ -1005,8 +1005,8 @@ fn eval_paths_into(
                                 let sn = normalize_slice_bound(sv, n, 0, false)?
                                 let en = normalize_slice_bound(ev, n, n, true)?
                                 let mut so = obj_empty()
-                                obj_set(mut so, "start", Num(float.from_int(sn)))
-                                obj_set(mut so, "end", Num(float.from_int(en)))
+                                obj_set(mut so, "start", number(float.from_int(sn)))
+                                obj_set(mut so, "end", number(float.from_int(en)))
                                 let mut p = val_clone_list(base_paths[i])
                                 list.push(mut p, Obj(take so))
                                 list.push(mut out, take p)
@@ -1056,7 +1056,7 @@ fn eval_paths_into(
                             Arr(xs) => {
                                 for j in 0u64 .. list.len(xs) {
                                     let mut p = val_clone_list(base_paths[i])
-                                    list.push(mut p, Num(float.from_int(j)))
+                                    list.push(mut p, number(float.from_int(j)))
                                     list.push(mut out, take p)
                                 }
                                 Ok(())
@@ -1276,7 +1276,7 @@ fn eval_paths_into(
                     Arr(xs) => {
                         if list.len(xs) > 0 {
                             let mut p = val_clone_list(prefix)
-                            list.push(mut p, Num(0.0))
+                            list.push(mut p, number(0.0))
                             list.push(mut out, take p)
                         }
                         Ok(())
@@ -1289,9 +1289,9 @@ fn eval_paths_into(
                         let n = list.len(xs)
                         let mut p = val_clone_list(prefix)
                         if n > 0 {
-                            list.push(mut p, Num(float.from_int(n - 1)))
+                            list.push(mut p, number(float.from_int(n - 1)))
                         } else {
-                            list.push(mut p, Num(-1.0))
+                            list.push(mut p, number(-1.0))
                         }
                         list.push(mut out, take p)
                         Ok(())
@@ -1301,7 +1301,7 @@ fn eval_paths_into(
             } else if name == "nth" && arity == 1 {
                 let ns = eval_collect(prog, args[0], cur, env, mut st)?
                 for i in 0u64 .. list.len(ns) {
-                    let Num(x) = view ns[i] else {
+                    let Num(x, _) = view ns[i] else {
                         return Error(runtime_err("Cannot index with non-number"))
                     }
                     let mut p = val_clone_list(prefix)
@@ -1316,9 +1316,9 @@ fn eval_paths_into(
                         } else {
                             raw_i
                         }
-                        list.push(mut p, Num(float.from_int(eff)))
+                        list.push(mut p, number(float.from_int(eff)))
                     } else {
-                        list.push(mut p, Num(x))
+                        list.push(mut p, number(x))
                     }
                     list.push(mut out, take p)
                 }
@@ -1341,7 +1341,7 @@ fn eval_paths_into(
                 }
                 Ok(())
             } else if name == "numbers" && arity == 0 {
-                if let Num(_) = cur {
+                if let Num(_, _) = cur {
                     list.push(mut out, val_clone_list(prefix))
                 }
                 Ok(())
@@ -1573,7 +1573,7 @@ fn is_single_expr(prog: Program, expr_id: u64) -> bool {
         EIdentity => true,
         ELitNull => true,
         ELitBool(_) => true,
-        ELitNum(_) => true,
+        ELitNum(_, _) => true,
         ELitStr(_) => true,
         EVar(_) => true,
         ELoc(_) => true,
@@ -1851,7 +1851,7 @@ fn eval_expr_step(
         ERecurse => Ok(StepDone(eval_recurse_val(input, mut st, emit)?)),
         ELitNull => Ok(StepDone(emit(mut st, Null)?)),
         ELitBool(b) => Ok(StepDone(emit(mut st, Bool(b))?)),
-        ELitNum(n) => Ok(StepDone(emit(mut st, Num(n))?)),
+        ELitNum(n, text) => Ok(StepDone(emit(mut st, Num(n, clone(text)))?)),
         ELitStr(s) => Ok(StepDone(emit(mut st, Str(clone(s)))?)),
         EFormat(fk) => {
             let out = apply_format(fk, input)?
@@ -1873,7 +1873,7 @@ fn eval_expr_step(
         ELoc(line) => {
             let mut o = obj_empty()
             obj_set(mut o, "file", Str("<top-level>"))
-            obj_set(mut o, "line", Num(float.from_int(line)))
+            obj_set(mut o, "line", number(float.from_int(line)))
             Ok(StepDone(emit(mut st, Obj(take o))?))
         },
         EPipe(lhs, rhs) => {

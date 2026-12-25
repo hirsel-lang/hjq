@@ -148,7 +148,7 @@ fn format_csv(v: Value) -> Result[String, EvalError] {
             Null => {},
             Bool(true) => list.append(mut out, b"true"),
             Bool(false) => list.append(mut out, b"false"),
-            Num(x) => write_jq_number(mut out, x),
+            Num(_, _) => write_json_value(mut out, xs[i], compact_format_options(), 0),
             Str(s) => {
                 list.push(mut out, b'"')
                 let sb = string.as_bytes(s)
@@ -189,7 +189,7 @@ fn format_tsv(v: Value) -> Result[String, EvalError] {
             Null => {},
             Bool(true) => list.append(mut out, b"true"),
             Bool(false) => list.append(mut out, b"false"),
-            Num(x) => write_jq_number(mut out, x),
+            Num(_, _) => write_json_value(mut out, xs[i], compact_format_options(), 0),
             Str(s) => {
                 let sb = string.as_bytes(s)
                 for j in 0u64 .. list.len(sb) {
@@ -229,7 +229,7 @@ fn format_sh(v: Value) -> Result[String, EvalError] {
                     string.push_char(mut out, ' ')
                 }
                 match view xs[i] {
-                    Null | Bool(_) | Num(_) | Str(_) => {
+                    Null | Bool(_) | Num(_, _) | Str(_) => {
                         string.push(mut out, format_sh_one(val_tostring(xs[i])))
                     },
                     other => {
@@ -241,7 +241,7 @@ fn format_sh(v: Value) -> Result[String, EvalError] {
             }
             Ok(take out)
         },
-        Null | Bool(_) | Num(_) | Str(_) => Ok(format_sh_one(val_tostring(v))),
+        Null | Bool(_) | Num(_, _) | Str(_) => Ok(format_sh_one(val_tostring(v))),
         other => Error(runtime_err(
             "\(val_type_name(other)) (\(val_preview(other))) cannot be escaped for shell",
         )),
