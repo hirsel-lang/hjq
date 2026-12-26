@@ -250,7 +250,7 @@ fn eval_walk(
             eval_expr(prog, f_expr, array(take next_arr), env, mut st, emit)
         },
         Obj(o) => {
-            let mut next_obj = obj_empty()
+            let mut next_entries: List[ObjEntry] = list.with_capacity(list.len(o.entries))
             for i in 0u64 .. list.len(o.entries) {
                 let mut got: Option[Value] = None
                 let _ = eval_walk(
@@ -265,8 +265,15 @@ fn eval_walk(
                     },
                 )?
                 if let Some(take wv) = take got {
-                    obj_set(mut next_obj, clone(o.entries[i].key), take wv)
+                    list.push(
+                        mut next_entries,
+                        ObjEntry(key: clone(o.entries[i].key), val: take wv),
+                    )
                 }
+            }
+            let mut next_obj = ObjData(entries: take next_entries, index: None)
+            if list.len(next_obj.entries) > OBJ_INDEX_THRESHOLD {
+                obj_promote(mut next_obj)
             }
             eval_expr(prog, f_expr, object(take next_obj), env, mut st, emit)
         },
@@ -336,7 +343,7 @@ fn eval_recurse_custom(
 
 fn emit_all_paths(
     v: Value,
-    prefix: List[Value],
+    mut path: List[Value],
     only_leaves: bool,
     prog: Program,
     filter_opt: Option[u64],
@@ -344,40 +351,41 @@ fn emit_all_paths(
     mut st: EvalState,
     emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits,
 ) -> Result[Flow, EvalError] waits {
+    let is_leaf = match v {
+        Arr(_) | Obj(_) => false,
+        _ => true,
+    }
+    if list.len(path) > 0 && (!only_leaves || is_leaf) {
+        let keep = match filter_opt {
+            Some(fe) => {
+                let cv = eval_single(prog, fe, v, env, mut st)?
+                val_truthy(cv)
+            },
+            None => true,
+        }
+        if keep {
+            let fl = emit(mut st, array(val_clone_list(path)))?
+            if fl != FlowNext {
+                return Ok(fl)
+            }
+        }
+    }
     match v {
         Arr(xs) => {
             for i in 0u64 .. list.len(xs) {
-                let mut child = val_clone_list(prefix)
-                list.push(mut child, number(float.from_int(i)))
-                let is_leaf = match view xs[i] {
-                    Arr(_) | Obj(_) => false,
-                    _ => true,
-                }
-                if !only_leaves || is_leaf {
-                    let keep = match filter_opt {
-                        Some(fe) => {
-                            let cv = eval_single(prog, fe, xs[i], env, mut st)?
-                            val_truthy(cv)
-                        },
-                        None => true,
-                    }
-                    if keep {
-                        let fl = emit(mut st, array(val_clone_list(child)))?
-                        if fl != FlowNext {
-                            return Ok(fl)
-                        }
-                    }
-                }
-                let fl = emit_all_paths(
+                list.push(mut path, number(float.from_int(i)))
+                let result = emit_all_paths(
                     xs[i],
-                    child,
+                    mut path,
                     only_leaves,
                     prog,
                     filter_opt,
                     env,
                     mut st,
                     emit,
-                )?
+                )
+                let _ = list.pop(mut path)
+                let fl = result?
                 if fl != FlowNext {
                     return Ok(fl)
                 }
@@ -386,37 +394,19 @@ fn emit_all_paths(
         },
         Obj(o) => {
             for i in 0u64 .. list.len(o.entries) {
-                let mut child = val_clone_list(prefix)
-                list.push(mut child, Str(clone(o.entries[i].key)))
-                let is_leaf = match view o.entries[i].val {
-                    Arr(_) | Obj(_) => false,
-                    _ => true,
-                }
-                if !only_leaves || is_leaf {
-                    let keep = match filter_opt {
-                        Some(fe) => {
-                            let cv = eval_single(prog, fe, o.entries[i].val, env, mut st)?
-                            val_truthy(cv)
-                        },
-                        None => true,
-                    }
-                    if keep {
-                        let fl = emit(mut st, array(val_clone_list(child)))?
-                        if fl != FlowNext {
-                            return Ok(fl)
-                        }
-                    }
-                }
-                let fl = emit_all_paths(
+                list.push(mut path, Str(clone(o.entries[i].key)))
+                let result = emit_all_paths(
                     o.entries[i].val,
-                    child,
+                    mut path,
                     only_leaves,
                     prog,
                     filter_opt,
                     env,
                     mut st,
                     emit,
-                )?
+                )
+                let _ = list.pop(mut path)
+                let fl = result?
                 if fl != FlowNext {
                     return Ok(fl)
                 }
@@ -1988,13 +1978,16 @@ pub fn eval_builtin(
         return Ok(FlowNext)
     }
     if name == "paths" && arity == 0 {
-        return emit_all_paths(input, list.new(), false, prog, None, env, mut st, emit)
+        let mut path: List[Value] = list.new()
+        return emit_all_paths(input, mut path, false, prog, None, env, mut st, emit)
     }
     if name == "paths" && arity == 1 {
-        return emit_all_paths(input, list.new(), false, prog, Some(args[0]), env, mut st, emit)
+        let mut path: List[Value] = list.new()
+        return emit_all_paths(input, mut path, false, prog, Some(args[0]), env, mut st, emit)
     }
     if name == "leaf_paths" && arity == 0 {
-        return emit_all_paths(input, list.new(), true, prog, None, env, mut st, emit)
+        let mut path: List[Value] = list.new()
+        return emit_all_paths(input, mut path, true, prog, None, env, mut st, emit)
     }
     if name == "getpath" && arity == 1 {
         let pvals = eval_collect(prog, args[0], input, env, mut st)?
