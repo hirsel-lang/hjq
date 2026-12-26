@@ -1643,19 +1643,21 @@ pub fn eval_expr_owned(
 ) -> Result[Flow, EvalError] waits {
     match view prog.exprs[expr_id] {
         EIdentity => emit(mut st, take input),
-        EPipe(
-            lhs,
-            rhs,
-        ) => eval_expr_owned(
-            prog,
-            lhs,
-            take input,
-            env,
-            mut st,
-            scoped fn(mut st: EvalState, take mid: Value) -> Result[Flow, EvalError] waits {
-                eval_expr_owned(prog, rhs, take mid, env, mut st, emit)
-            },
-        ),
+        EPipe(lhs, rhs) => {
+            if let Some(take result) = pipeline_summary(prog, lhs, rhs, input, env, mut st)? {
+                return emit(mut st, take result)
+            }
+            eval_expr_owned(
+                prog,
+                lhs,
+                take input,
+                env,
+                mut st,
+                scoped fn(mut st: EvalState, take mid: Value) -> Result[Flow, EvalError] waits {
+                    eval_expr_owned(prog, rhs, take mid, env, mut st, emit)
+                },
+            )
+        },
         EAssign(op, lhs, rhs) => {
             eval_assign_owned(prog, op, lhs, rhs, take input, env, mut st, emit)
         },
@@ -1894,6 +1896,9 @@ fn eval_expr_step(
             Ok(StepDone(emit(mut st, object(take o))?))
         },
         EPipe(lhs, rhs) => {
+            if let Some(take result) = pipeline_summary(prog, lhs, rhs, input, env, mut st)? {
+                return Ok(StepDone(emit(mut st, take result)?))
+            }
             if is_single_expr(prog, lhs) {
                 match eval_single_opt(prog, lhs, input, env, mut st)? {
                     Some(take mid) => return Ok(StepJump(rhs, env, Some(take mid))),

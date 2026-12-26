@@ -17,6 +17,7 @@ pkg_v1.Package(
         ("regex.hirsel", "hjq"),
         ("paths.hirsel", "hjq"),
         ("builtins.hirsel", "hjq"),
+        ("summaries.hirsel", "hjq"),
         ("builtins_ext.hirsel", "hjq"),
         ("eval.hirsel", "hjq"),
         ("api.hirsel", "hjq"),

@@ -822,3 +822,38 @@ fn projected_record_fallbacks() waits {
     check_projection("def select(f): .; select(.n) | .a", records[0], true)
     check_projection(".n = 0", records[0], true)
 }
+
+@test
+fn array_consumers_match_materialization() waits {
+    let producers: List[
+        String,
+    ] = [
+        "group_by(.k)",
+        "group_by(.k, .v)",
+        "sort_by(.k)",
+        "unique_by(.k)",
+        "group_by(empty)",
+        "flatten",
+    ]
+    let consumers: List[String] = ["length", "first", "last", ".[0]", ".[-1]"]
+    let cases: List[
+        String,
+    ] = [
+        "[]",
+        "[{\"k\":2,\"v\":1.20},{\"k\":1,\"v\":2},{\"k\":2,\"v\":1.00},{\"k\":0},{\"k\":1,\"v\":4}]",
+    ]
+    for i in 0u64 .. list.len(producers) {
+        for j in 0u64 .. list.len(consumers) {
+            for k in 0u64 .. list.len(cases) {
+                let input = view cases[k]
+                let want = run_ok("(\(producers[i])) as $all | $all | \(consumers[j])", input)
+                expect_eq("\(producers[i]) | \(consumers[j])", input, want)
+            }
+        }
+    }
+    expect_eq("[(flatten|length),(flatten|first),(flatten|last)]", "[[],[[1,2],3],[]]", ["[3,1,3]"])
+    expect_eq("def length: .; group_by(.) | length", "[2,1,1]", ["[[1,1],[2]]"])
+    expect_eq("def group_by(f): [1]; group_by(.) | length", "[]", ["1"])
+    expect_runtime_err("group_by(if . == 3 then error(\"bad key\") else . end) | first", "[1,2,3]")
+    expect_runtime_err("sort_by(.) | length", "42")
+}

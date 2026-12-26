@@ -218,23 +218,6 @@ pub fn is_builtin(name: String, arity: u64) -> bool {
     false
 }
 
-fn flatten_into(xs: List[Value], depth: i64, mut out: List[Value]) {
-    for i in 0u64 .. list.len(xs) {
-        if depth != 0 {
-            if let Arr(sub) = view xs[i] {
-                let next_d = if depth < 0 {
-                    -1
-                } else {
-                    depth - 1
-                }
-                flatten_into(sub, next_d, mut out)
-                continue
-            }
-        }
-        list.push(mut out, val_clone(xs[i]))
-    }
-}
-
 fn eval_walk(
     prog: Program,
     f_expr: u64,
@@ -1263,15 +1246,9 @@ pub fn eval_builtin(
         )?
         return emit(mut st, Bool(!failed))
     }
-    if name == "flatten" && arity == 0 {
-        let Arr(xs) = input else {
-            return Error(runtime_err(
-                "Cannot iterate over \(val_type_name(input)) (\(val_preview(input)))",
-            ))
-        }
-        let mut out: List[Value] = list.new()
-        flatten_into(xs, -1, mut out)
-        return emit(mut st, array(take out))
+    if let Some(op) = array_op(name, args) {
+        let result = array_result(prog, op, AllItems, input, env, mut st)?
+        return emit(mut st, take result)
     }
     if name == "flatten" && arity == 1 {
         let Arr(xs) = input else {
@@ -1289,7 +1266,7 @@ pub fn eval_builtin(
             }
             let di = clamp_to_i64(d)
             let mut out: List[Value] = list.new()
-            flatten_into(xs, di, mut out)
+            let _ = flatten_into(xs, di, AllItems, mut out)
             let fl = emit(mut st, array(take out))?
             if fl != FlowNext {
                 return Ok(fl)
@@ -1335,51 +1312,6 @@ pub fn eval_builtin(
         }
         return emit(mut st, array(take out))
     }
-    if name == "sort_by" && arity == 1 {
-        let Arr(xs) = input else {
-            return Error(runtime_err(
-                "\(val_type_name(input)) (\(val_preview(input))) cannot be sorted, as it is not an array",
-            ))
-        }
-        let keys = compute_sort_keys(prog, args[0], xs, env, mut st)?
-        let idxs = sort_keyed_indices(keys)?
-        let mut out: List[Value] = list.with_capacity(list.len(idxs))
-        for i in 0u64 .. list.len(idxs) {
-            list.push(mut out, val_clone(xs[idxs[i]]))
-        }
-        return emit(mut st, array(take out))
-    }
-    if name == "group_by" && arity == 1 {
-        let Arr(xs) = input else {
-            return Error(runtime_err(
-                "\(val_type_name(input)) (\(val_preview(input))) cannot be grouped, as it is not an array",
-            ))
-        }
-        let n = list.len(xs)
-        if n == 0 {
-            return emit(mut st, array(list.new()))
-        }
-        let keys = compute_sort_keys(prog, args[0], xs, env, mut st)?
-        let idxs = sort_keyed_indices(keys)?
-        let mut groups: List[Value] = list.new()
-        let mut cur_group: List[Value] = list.new()
-        list.push(mut cur_group, val_clone(xs[idxs[0]]))
-        for i in 1u64 .. n {
-            let eq = match array_eq(key_at(keys, idxs[i]), key_at(keys, idxs[i - 1]), 0) {
-                Ok(b) => b,
-                Error(take msg) => return Error(runtime_err(msg)),
-            }
-            if eq {
-                list.push(mut cur_group, val_clone(xs[idxs[i]]))
-            } else {
-                list.push(mut groups, array(take cur_group))
-                cur_group = list.new()
-                list.push(mut cur_group, val_clone(xs[idxs[i]]))
-            }
-        }
-        list.push(mut groups, array(take cur_group))
-        return emit(mut st, array(take groups))
-    }
     if name == "unique" && arity == 0 {
         let Arr(xs) = input else {
             return Error(runtime_err(
@@ -1416,31 +1348,6 @@ pub fn eval_builtin(
             }
             if c != Equal {
                 list.push(mut out, val_clone(sorted[i]))
-            }
-        }
-        return emit(mut st, array(take out))
-    }
-    if name == "unique_by" && arity == 1 {
-        let Arr(xs) = input else {
-            return Error(runtime_err(
-                "\(val_type_name(input)) (\(val_preview(input))) cannot be sorted, as it is not an array",
-            ))
-        }
-        let n = list.len(xs)
-        if n == 0 {
-            return emit(mut st, array(list.new()))
-        }
-        let keys = compute_sort_keys(prog, args[0], xs, env, mut st)?
-        let idxs = sort_keyed_indices(keys)?
-        let mut out: List[Value] = list.new()
-        list.push(mut out, val_clone(xs[idxs[0]]))
-        for i in 1u64 .. n {
-            let c = match array_cmp(key_at(keys, idxs[i]), key_at(keys, idxs[i - 1]), 0) {
-                Ok(o) => o,
-                Error(take msg) => return Error(runtime_err(msg)),
-            }
-            if c != Equal {
-                list.push(mut out, val_clone(xs[idxs[i]]))
             }
         }
         return emit(mut st, array(take out))
