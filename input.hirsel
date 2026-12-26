@@ -163,6 +163,29 @@ fn input_string(b: Bytes) -> String {
     }
 }
 
+fn buffered_line(mut c: InputCursor, plan: InputPlan) -> Option[Value] {
+    let n = list.len(c.buf)
+    let mut start = c.pos
+    if start < n && c.buf[start] == b'\n' {
+        start += 1
+    } else if start != 0 {
+        return None
+    }
+    if start >= n || (c.buf[start] != b'{' && c.buf[start] != b'[') {
+        return None
+    }
+    let Some(end) = list.find_byte(c.buf, start, n, b'\n') else {
+        return None
+    }
+    let Ok(take v) = parse_for_plan(list.slice(c.buf, start, end), plan) else {
+        return None
+    }
+    c.lines += start - c.pos
+    c.record_start = start
+    c.pos = end
+    Some(take v)
+}
+
 fn next_record(mut c: InputCursor, plan: InputPlan) -> Result[Option[Value], EvalError] waits {
     let mut frame = frame_cursor()
     let mut scanned = 0u64
@@ -185,6 +208,11 @@ fn next_record(mut c: InputCursor, plan: InputPlan) -> Result[Option[Value], Eva
             }
             scanned = n - c.pos
         } else {
+            if frame.scanned == 0 {
+                if let Some(take v) = buffered_line(mut c, plan) {
+                    return Ok(Some(take v))
+                }
+            }
             match resume_json_frame(c.buf, c.pos, c.eof, mut frame) {
                 FrameValue(start, end) => {
                     c.record_start = start
