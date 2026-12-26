@@ -867,20 +867,18 @@ pub fn find_substr_indices(hay: String, needle: String) -> List[Value] {
     }
     let mut byte_i = 0u64
     let mut char_i = 0u64
-    while byte_i + nl <= hl {
-        let mut matched = true
-        for j in 0u64 .. nl {
-            if hb[byte_i + j] != nb[j] {
-                matched = false
-                break
-            }
+    while let Some(hit) = list.find_bytes(hb, byte_i, nb) {
+        while byte_i < hit {
+            let (_, w) = decode_utf8_at(hb, byte_i)
+            byte_i += w
+            char_i += 1
         }
-        if matched {
+        if byte_i == hit {
             list.push(mut out, number(float.from_int(char_i)))
+            let (_, w) = decode_utf8_at(hb, hit)
+            byte_i = hit + w
+            char_i += 1
         }
-        let (_, w) = decode_utf8_at(hb, byte_i)
-        byte_i += w
-        char_i += 1
     }
     take out
 }

@@ -129,6 +129,45 @@ fn paths_assignments_and_builtins() waits {
 }
 
 @test
+fn overlapping_substrings_use_character_offsets() waits {
+    let query = ".[1] as $n | .[0] | [indices($n), index($n), rindex($n), .[$n]]"
+    for unit in ["a", "é", "界", "🦊"] {
+        expect_eq(
+            query, "[\"🍐\(unit)\(unit)\(unit)中ø\(unit)\(unit)\",\"\(unit)\(unit)\"]",
+            ["[[1,2,6],1,6,[1,2,6]]"],
+        )
+    }
+    expect_eq(query, "[\"éaéaé\",\"éaé\"]", ["[[0,2],0,2,[0,2]]"])
+    for pair in ["[\"\",\"\"]", "[\"🍐é\",\"\"]", "[\"a\",\"ab\"]", "[\"🦊\",\"🍐\"]"] {
+        expect_eq(query, pair, ["[[],null,null,[]]"])
+    }
+}
+
+@test
+fn substitution_streams_branch_in_match_order() waits {
+    let filter = "gsub(\"(?<x>[ab])\"; if .x == \"b\" then (\"X\", \"Y\") else .x end)"
+    expect_eq(filter, "\"éa-bab!\"", ["\"éa-XaX!\"", "\"éa-XaY!\"", "\"éa-YaX!\"", "\"éa-YaY!\""])
+    expect_eq("first(\(filter))", "\"éa-bab!\"", ["\"éa-XaX!\""])
+    expect_eq("gsub(\"a\"; empty)", "\"aa\"", [])
+    expect_eq("gsub(\"a\"; empty)", "\"bb\"", ["\"bb\""])
+    expect_eq("gsub(\"(?<x>.)\"; if .x == \"b\" then empty else .x end)", "\"abc\"", [])
+    expect_eq(
+        "try gsub(\"(?<x>.)\"; if .x == \"b\" then error(\"stop\") else .x end) catch .",
+        "\"abc\"",
+        ["\"stop\""],
+    )
+}
+
+@test
+fn substitution_many_matches_preserves_gaps_and_tail() waits {
+    expect_eq(
+        "(\"é1\" * 20000 + \"!\") | gsub(\"1\"; \"xy\") == (\"éxy\" * 20000 + \"!\")",
+        "null",
+        ["true"],
+    )
+}
+
+@test
 fn errors_and_compile_checks() waits {
     expect_compile_err("{")
     expect_compile_err("}")

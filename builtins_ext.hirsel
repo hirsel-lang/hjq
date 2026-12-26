@@ -469,57 +469,66 @@ fn eval_regex_sub_rec(
     rep_expr: u64,
     input_str: String,
     matches: List[ReMatch],
-    midx: u64,
-    last_byte: u64,
-    acc: String,
+    start: u64,
+    from_byte: u64,
+    take prefix: String,
     env: EnvRef,
     mut st: EvalState,
     emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits,
 ) -> Result[Flow, EvalError] waits {
-    if midx >= list.len(matches) {
-        let mut out = string.from(acc)
-        string.push(mut out, string.slice(input_str, last_byte, string.byte_len(input_str)))
-        return emit(mut st, Str(take out))
-    }
-    let m = view matches[midx]
-    let ms = m.slots[0]
-    let me = m.slots[1]
-    let mut cap_obj = obj_empty()
-    for g in 1u64 .. re.group_count + 1 {
-        if let Some(nm) = view re.group_names[g - 1] {
-            let gs = m.slots[g * 2]
-            let ge = m.slots[g * 2 + 1]
-            let v = if gs == RE_NONE || ge == RE_NONE {
-                Null
-            } else {
-                Str(string.from(string.slice(input_str, gs, ge)))
+    let mut out = take prefix
+    let mut last_byte = from_byte
+    for midx in start .. list.len(matches) {
+        let m = view matches[midx]
+        let ms = m.slots[0]
+        let me = m.slots[1]
+        let mut cap_obj = obj_empty()
+        for g in 1u64 .. re.group_count + 1 {
+            if let Some(nm) = view re.group_names[g - 1] {
+                let gs = m.slots[g * 2]
+                let ge = m.slots[g * 2 + 1]
+                let v = if gs == RE_NONE || ge == RE_NONE {
+                    Null
+                } else {
+                    Str(string.from(string.slice(input_str, gs, ge)))
+                }
+                obj_set(mut cap_obj, clone(nm), take v)
             }
-            obj_set(mut cap_obj, clone(nm), take v)
         }
-    }
-    let rep_vals = eval_collect(prog, rep_expr, object(take cap_obj), env, mut st)?
-    for ri in 0u64 .. list.len(rep_vals) {
-        let mut next = string.from(acc)
-        string.push(mut next, string.slice(input_str, last_byte, ms))
-        string.push(mut next, val_tostring(rep_vals[ri]))
-        let fl = eval_regex_sub_rec(
-            prog,
-            re,
-            rep_expr,
-            input_str,
-            matches,
-            midx + 1,
-            me,
-            next,
-            env,
-            mut st,
-            emit,
-        )?
-        if fl != FlowNext {
-            return Ok(fl)
+        let rep_vals = eval_collect(prog, rep_expr, object(take cap_obj), env, mut st)?
+        if list.len(rep_vals) == 0 {
+            return Ok(FlowNext)
         }
+        string.push(mut out, string.slice(input_str, last_byte, ms))
+        if list.len(rep_vals) == 1 {
+            string.push(mut out, val_tostring(rep_vals[0]))
+            last_byte = me
+            continue
+        }
+        for ri in 0u64 .. list.len(rep_vals) {
+            let mut next = string.from(out)
+            string.push(mut next, val_tostring(rep_vals[ri]))
+            let fl = eval_regex_sub_rec(
+                prog,
+                re,
+                rep_expr,
+                input_str,
+                matches,
+                midx + 1,
+                me,
+                take next,
+                env,
+                mut st,
+                emit,
+            )?
+            if fl != FlowNext {
+                return Ok(fl)
+            }
+        }
+        return Ok(FlowNext)
     }
-    Ok(FlowNext)
+    string.push(mut out, string.slice(input_str, last_byte, string.byte_len(input_str)))
+    emit(mut st, Str(take out))
 }
 
 pub fn eval_builtin_ext(
