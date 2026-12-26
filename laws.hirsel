@@ -1213,3 +1213,183 @@ fn projection_rolls_back_before_reporting_parse_errors() waits {
         assert(msg == expected && out == b"previous")
     }
 }
+
+@test
+fn regex_flags_and_engine_invariants() waits {
+    let corpus: List[
+        (String, String, List[Option[String]]),
+    ] = [
+        ("abc", "", []),
+        ("(a)(b)", "", [None, None]),
+        ("(?<first>a)(b)(?P<third>c)", "", [Some("first"), None, Some("third")]),
+        ("[(](a)[[:alpha:]](?<k>b)[^]](c)", "", [None, Some("k"), None]),
+        ("\\((a)\\)", "", [None]),
+        ("a(?# (not a group)(?<x>b)", "", [Some("x")]),
+        ("(?x) # (comment)\n (?<x>a) (?-x)(b)", "", [Some("x"), None]),
+        ("(?x: # (comment)\n (a)) (b)", "", [None, None]),
+        (" # (ignored)\n (?<x>a) (b) # (tail)", "x", [Some("x"), None]),
+        ("\\Q(lit)\\E(?<x>a)", "", [Some("x")]),
+        ("(?n)(a)(?<x>b)(?-n)(c)", "", [Some("x"), None]),
+        ("(?<x>a)\\1(?=b)(?!c)(?<=a)(?<!z)(d)", "", [Some("x"), None]),
+        ("(?'quoted'a)(?P=quoted)", "", [Some("quoted")]),
+    ]
+    for i in 0u64 .. list.len(corpus) {
+        let (pat, flag_s, want_names) = view corpus[i]
+        let Ok(flags) = parse_re_flags(clone(flag_s)) else {
+            fail("bad flags \(flag_s)")
+        }
+        let Ok(re) = compile_regex(clone(pat), flags) else {
+            fail("failed to compile \(pat)")
+        }
+        assert(re.group_count == list.len(want_names))
+        assert(list.len(re.group_names) == re.group_count)
+        for g in 0u64 .. re.group_count {
+            assert(re.group_names[g] == want_names[g])
+            if let Some(nm) = view re.group_names[g] {
+                let engine_idx = match view re.engine {
+                    Fast(rx) => regex.group_index(rx, nm),
+                    Backtrack(bt) => regex.backtrack.group_index(bt, nm),
+                }
+                assert(engine_idx == Some(g + 1))
+            }
+        }
+    }
+    expect_eq(
+        "[test(\"^b\"),test(\"^b\";\"s\"),test(\"^b\";\"m\"),test(\"^b\";\"p\"),test(\"(?m)^b\"),test(\"(?m)^b\";\"s\")]",
+        "\"a\\nb\"",
+        ["[false,false,false,false,true,true]"],
+    )
+    expect_eq(
+        "[test(\"a.b\"),test(\"a.b\";\"s\"),test(\"a.b\";\"m\"),test(\"a.b\";\"p\"),test(\"(?s)a.b\"),test(\"(?m)a.b\")]",
+        "\"a\\nb\"",
+        ["[false,false,true,true,true,false]"],
+    )
+    expect_eq("[test(\"ä\";\"i\"),test(\"a\";\"gi\")]", "\"Ä\"", ["[true,false]"])
+    expect_eq("[match(\"a\";\"gi\")]", "\"āáàä\"", ["[]"])
+    expect_eq(
+        "[(match(\"a|ab\") | .string), (match(\"a|ab\";\"l\") | .string)]",
+        "\"ab\"",
+        ["[\"a\",\"ab\"]"],
+    )
+    expect_eq(
+        "[test(\"a b c # comment\";\"ix\"), test(\"a # c1\\n | b # c2\";\"x\")]",
+        "\"ABC\"",
+        ["[true,false]"],
+    )
+    expect_eq(
+        "[test(\"a\";null), (split(\", *\";null) | length), sub(\"a\";\"B\";null)]",
+        "\"a, b\"",
+        ["[true,2,\"B, b\"]"],
+    )
+    expect_eq("[splits(\",? *\";\"n\")]", "\"ab,cd ef,  gh\"", ["[\"ab\",\"cd\",\"ef\",\"gh\"]"])
+    expect_eq("[test(\"( )*\";\"gn\"), [match(\"( )*\";\"gn\")]]", "\"abc\"", ["[false,[]]"])
+    for bad_filter in [
+        "test(\"a\";\"z\")",
+        "match(\"a\";\"gq\")",
+        "test(\"(a\")",
+        "test(\"a)\")",
+        "test(\"[a\")",
+        "test(\"\\\\\")",
+        "test(\"(?<x\")",
+        "test(\"*\")",
+        "test(\"a(?# (not a group))\")",
+        "test(\"(?=a)\";\"l\")",
+        "test(\"a\";123)",
+        "split(\"a\";123)",
+    ] {
+        expect_runtime_err(bad_filter, "\"abc\"")
+    }
+}
+
+@test
+fn regex_zero_width_utf8_and_lookaround_semantics() waits {
+    expect_eq("gsub(\"[^a-z]*(?<x>[a-z]*)\"; \"Z\\(.x)\")", "\"123foo456bar\"", ["\"ZfooZbarZ\""])
+    expect_eq(
+        "[match(\"a*\";\"g\") | [.offset,.length,.string]]",
+        "\"ab\"",
+        ["[[0,1,\"a\"],[1,0,\"\"],[2,0,\"\"]]"],
+    )
+    expect_eq(
+        "[match(\"( )*\";\"g\") | [.offset,.length,.captures[0].offset]]",
+        "\"é🙂\"",
+        ["[[0,0,-1],[1,0,-1],[2,0,-1]]"],
+    )
+    expect_eq("gsub(\"\";\"a\";\"g\")", "\"\"", ["\"a\""])
+    expect_eq("gsub(\"\";\"a\";\"g\")", "\"é\"", ["\"aéa\""])
+    expect_eq("gsub(\"^\";\"a\")", "\"\"", ["\"a\""])
+    expect_eq("gsub(\"$\";\"a\";\"g\")", "\"a\"", ["\"aa\""])
+    expect_eq("gsub(\"(?=u)\";\"u\")", "\"qux\"", ["\"quux\""])
+    expect_eq("[test(\"(?<=é)🙂\"), test(\"(é)\\\\1\")]", "\"é🙂\"", ["[true,false]"])
+    expect_eq("test(\"(é)\\\\1\")", "\"éé\"", ["true"])
+    expect_eq(
+        "match(\"é(?=(🙂))\") | [.offset,.length,.string,.captures[0].offset,.captures[0].length,.captures[0].string]",
+        "\"é🙂\"",
+        ["[0,1,\"é\",1,1,\"🙂\"]"],
+    )
+    expect_eq(
+        "match(\"(?<=(é))🙂\") | [.offset,.length,.string,.captures[0].offset,.captures[0].length,.captures[0].string]",
+        "\"é🙂\"",
+        ["[1,1,\"🙂\",0,1,\"é\"]"],
+    )
+    expect_eq(
+        "[match(\".+?\\\\b\") | [.offset,.length,.string]]",
+        "\"a\\u0304 two\"",
+        ["[[0,2,\"a\u{0304}\"]]"],
+    )
+    expect_eq(
+        "[\"a\",\"b\",\"c\"] | map(capture(\"(?<x>a)?b?\"))",
+        "null",
+        ["[{\"x\":\"a\"},{\"x\":null},{\"x\":null}]"],
+    )
+    expect_eq(
+        "[\"a\",\"b\",\"c\"] | map(capture(\"(?<x>a?)?b?\"))",
+        "null",
+        ["[{\"x\":\"a\"},{\"x\":\"\"},{\"x\":\"\"}]"],
+    )
+    expect_eq(
+        "[sub(\"(?<a>.)\"; \"\\(.a|ascii_upcase)\", \"\\(.a|ascii_downcase)\", \"c\")]",
+        "\"aB\"",
+        ["[\"AB\",\"aB\",\"cB\"]"],
+    )
+    expect_eq(
+        "[gsub(\"(?<a>.)\"; \"\\(.a|ascii_upcase)\", \"\\(.a|ascii_downcase)\")]",
+        "\"aB\"",
+        ["[\"AB\",\"Ab\",\"aB\",\"ab\"]"],
+    )
+}
+
+@test
+fn std_helper_dedup_roundtrips() waits {
+    expect_eq(
+        "[ascii_downcase, ascii_upcase]",
+        "\"Az09-Éé🙂_Z\"",
+        ["[\"az09-Éé🙂_z\",\"AZ09-Éé🙂_Z\"]"],
+    )
+    expect_eq(
+        "[(@uri | @urid) == ., @uri]",
+        "\"AZaz09-._~ !*'();:@&=+$,/?#[]%é🙂\"",
+        [
+            "[true,\"AZaz09-._~%20%21%2A%27%28%29%3B%3A%40%26%3D%2B%24%2C%2F%3F%23%5B%5D%25%C3%A9%F0%9F%99%82\"]",
+        ],
+    )
+    for bad in ["\"%C0%AF\"", "\"%ED%A0%80\"", "\"%\"", "\"%1\"", "\"%GG\""] {
+        expect_runtime_err("@urid", bad)
+    }
+    expect_eq("[((explode | implode) == .), (explode | length)]", "\"Aé中🙂\\u0000\"", ["[true,5]"])
+    expect_eq(
+        "[-1, 55296, 57343, 1114112, 65] | implode",
+        "null",
+        ["\"\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}A\""],
+    )
+    expect_eq(
+        "[trim, ltrim, rtrim]",
+        "\"\\u00A0\\u2003é🙂\\u3000\\t \"",
+        ["[\"é🙂\",\"é🙂\u{3000}\\t \",\"\u{00A0}\u{2003}é🙂\"]"],
+    )
+    expect_eq(
+        "[split(\"\"), .[1:3], indices(\"é\")]",
+        "\"aé🙂é\"",
+        ["[[\"a\",\"é\",\"🙂\",\"é\"],\"é🙂\",[1,3]]"],
+    )
+    expect_eq("\"\\u0041\\uD83D\\uDE42\\uD800\"", "null", ["\"A🙂\u{FFFD}\""])
+}

@@ -22,7 +22,22 @@ pkg_v1.Package(
         ("eval.hirsel", "hjq"),
         ("api.hirsel", "hjq"),
     ],
-    dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
+    dependencies: [
+        (
+            "regex",
+            Published(
+                package: "hirsel.ai/regex",
+                major: 2,
+                root: "sha256:f6c71199e9e34fa8ae738c2e6e8559278d113cd6ab036ba553339211d2e76859",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/regex",
+                    rev: "f76ff9bc24b86a41db08c857c08b0c9f7f53c5e3",
+                ),
+                authority: [],
+            ),
+        ),
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+    ],
     build: Some(Build(root_limit: Some(1073741824))),
     tests: Some(Tests(
         sources: [("laws.hirsel", "hjq")],

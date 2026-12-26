@@ -1,39 +1,3 @@
-fn ascii_lower_str(s: String) -> String {
-    let b = string.as_bytes(s)
-    let n = list.len(b)
-    let mut out: Bytes = list.with_capacity(n)
-    for i in 0u64 .. n {
-        let c = b[i]
-        if c >= b'A' && c <= b'Z' {
-            list.push(mut out, c + 32)
-        } else {
-            list.push(mut out, c)
-        }
-    }
-    match string.from_utf8(take out) {
-        Ok(take t) => take t,
-        Error(take bad) => string.lossy_utf8(bad),
-    }
-}
-
-fn ascii_upper_str(s: String) -> String {
-    let b = string.as_bytes(s)
-    let n = list.len(b)
-    let mut out: Bytes = list.with_capacity(n)
-    for i in 0u64 .. n {
-        let c = b[i]
-        if c >= b'a' && c <= b'z' {
-            list.push(mut out, c - 32)
-        } else {
-            list.push(mut out, c)
-        }
-    }
-    match string.from_utf8(take out) {
-        Ok(take t) => take t,
-        Error(take bad) => string.lossy_utf8(bad),
-    }
-}
-
 fn is_jq_trim_cp(cp: u32) -> bool noalloc {
     cp == 0x09
         || cp == 0x0A
@@ -53,14 +17,12 @@ fn is_jq_trim_cp(cp: u32) -> bool noalloc {
 }
 
 fn trim_str(s: String, do_left: bool, do_right: bool) -> String {
-    let b = string.as_bytes(s)
-    let n = list.len(b)
+    let n = string.byte_len(s)
     let mut lo = 0u64
     if do_left {
-        while lo < n {
-            let (cp, w) = decode_utf8_at(b, lo)
-            if is_jq_trim_cp(cp) {
-                lo += w
+        while let Some((ch, next)) = string.next_scalar(s, lo) {
+            if is_jq_trim_cp(char.to_u32(ch)) {
+                lo = next
             } else {
                 break
             }
@@ -70,10 +32,9 @@ fn trim_str(s: String, do_left: bool, do_right: bool) -> String {
     if do_right {
         let mut cur = lo
         let mut last_non_ws = lo
-        while cur < n {
-            let (cp, w) = decode_utf8_at(b, cur)
-            cur += w
-            if !is_jq_trim_cp(cp) {
+        while let Some((ch, next)) = string.next_scalar(s, cur) {
+            cur = next
+            if !is_jq_trim_cp(char.to_u32(ch)) {
                 last_non_ws = cur
             }
         }
@@ -444,7 +405,7 @@ fn eval_regex_sub(
     mut st: EvalState,
     emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits,
 ) -> Result[Flow, EvalError] waits {
-    let matches = regex_find_all(re, input_str)
+    let matches = regex_find_all(re, input_str)?
     if list.len(matches) == 0 {
         return emit(mut st, Str(clone(input_str)))
     }
@@ -595,26 +556,27 @@ pub fn eval_builtin_ext(
         let Str(s) = input else {
             return Error(runtime_err("ascii_downcase requires a string"))
         }
-        return emit(mut st, Str(ascii_lower_str(s)))
+        let mut out = string.from(s)
+        string.make_ascii_lower(mut out)
+        return emit(mut st, Str(take out))
     }
     if name == "ascii_upcase" && arity == 0 {
         let Str(s) = input else {
             return Error(runtime_err("ascii_upcase requires a string"))
         }
-        return emit(mut st, Str(ascii_upper_str(s)))
+        let mut out = string.from(s)
+        string.make_ascii_upper(mut out)
+        return emit(mut st, Str(take out))
     }
     if name == "explode" && arity == 0 {
         let Str(s) = input else {
             return Error(runtime_err("explode input must be a string"))
         }
-        let b = string.as_bytes(s)
-        let n = list.len(b)
         let mut out: List[Value] = list.new()
         let mut i = 0u64
-        while i < n {
-            let (cp, w) = decode_utf8_at(b, i)
-            list.push(mut out, number(float.from_int(cp)))
-            i += w
+        while let Some((ch, next)) = string.next_scalar(s, i) {
+            list.push(mut out, number(float.from_int(char.to_u32(ch))))
+            i = next
         }
         return emit(mut st, array(take out))
     }
@@ -622,23 +584,20 @@ pub fn eval_builtin_ext(
         let Arr(xs) = input else {
             return Error(runtime_err("implode input must be an array"))
         }
-        let mut out: Bytes = list.new()
+        let mut out = string.new()
         for i in 0u64 .. list.len(xs) {
             let Num(x, _) = view xs[i] else {
                 return Error(runtime_err("number required in implode"))
             }
             let cp_i = clamp_to_i64(x)
-            if cp_i < 0 || cp_i > 0x10FFFF || (cp_i >= 0xD800 && cp_i <= 0xDFFF) {
-                push_codepoint(mut out, 0xFFFD)
+            let ch = if cp_i < 0 || cp_i > 0x10FFFF {
+                '\u{FFFD}'
             } else {
-                push_codepoint(mut out, int.narrow(cp_i))
+                option.unwrap_or(char.from_u32(int.narrow(cp_i)), '\u{FFFD}')
             }
+            string.push_char(mut out, ch)
         }
-        let s = match string.from_utf8(take out) {
-            Ok(take t) => take t,
-            Error(take bad) => string.lossy_utf8(bad),
-        }
-        return emit(mut st, Str(take s))
+        return emit(mut st, Str(take out))
     }
     if name == "split" && arity == 1 {
         let Str(s) = input else {
@@ -1044,10 +1003,11 @@ pub fn eval_builtin_ext(
             let fvs = eval_collect(prog, args[1], input, env, mut st)?
             let mut out: List[String] = list.with_capacity(list.len(fvs))
             for i in 0u64 .. list.len(fvs) {
-                let Str(fs) = view fvs[i] else {
-                    return Error(runtime_err("regex flags must be a string"))
+                match view fvs[i] {
+                    Str(fs) => list.push(mut out, clone(fs)),
+                    Null => list.push(mut out, string.new()),
+                    _ => return Error(runtime_err("regex flags must be a string")),
                 }
-                list.push(mut out, clone(fs))
             }
             take out
         } else {
@@ -1084,16 +1044,13 @@ pub fn eval_builtin_ext(
                 }
                 let re = compile_regex(pat_s, flags)?
                 if name == "test" {
-                    let hit = match regex_find_from(re, hay, 0) {
-                        Some(_) => true,
-                        None => false,
-                    }
+                    let hit = regex_test(re, hay)?
                     let fl = emit(mut st, Bool(hit))?
                     if fl != FlowNext {
                         return Ok(fl)
                     }
                 } else if name == "match" {
-                    let ms = regex_find_all(re, hay)
+                    let ms = regex_find_all(re, hay)?
                     let mut cursor = MatchCursor(
                         byte_pos: 0,
                         char_idx: 0,
@@ -1108,7 +1065,7 @@ pub fn eval_builtin_ext(
                         }
                     }
                 } else if name == "capture" {
-                    let ms = regex_find_all(re, hay)
+                    let ms = regex_find_all(re, hay)?
                     for mi in 0u64 .. list.len(ms) {
                         let m = view ms[mi]
                         let mut cap_obj = obj_empty()
@@ -1130,7 +1087,7 @@ pub fn eval_builtin_ext(
                         }
                     }
                 } else if name == "scan" {
-                    let ms = regex_find_all(re, hay)
+                    let ms = regex_find_all(re, hay)?
                     for mi in 0u64 .. list.len(ms) {
                         let m = view ms[mi]
                         let v = if re.group_count > 0 {
@@ -1154,7 +1111,7 @@ pub fn eval_builtin_ext(
                         }
                     }
                 } else {
-                    let ms = regex_find_all(re, hay)
+                    let ms = regex_find_all(re, hay)?
                     let mut last = 0u64
                     for mi in 0u64 .. list.len(ms) {
                         let piece = string.from(string.slice(hay, last, ms[mi].slots[0]))
@@ -1185,13 +1142,15 @@ pub fn eval_builtin_ext(
                 return Error(runtime_err("split regex must be a string"))
             }
             for fi in 0u64 .. list.len(fvs) {
-                let Str(fs) = view fvs[fi] else {
-                    return Error(runtime_err("split flags must be a string"))
+                let fs = match view fvs[fi] {
+                    Str(s) => clone(s),
+                    Null => string.new(),
+                    _ => return Error(runtime_err("split flags must be a string")),
                 }
                 let mut flags = parse_re_flags(fs)?
                 flags.global = true
                 let re = compile_regex(ps, flags)?
-                let ms = regex_find_all(re, hay)
+                let ms = regex_find_all(re, hay)?
                 let mut out: List[Value] = list.new()
                 let mut last = 0u64
                 for mi in 0u64 .. list.len(ms) {
@@ -1216,10 +1175,11 @@ pub fn eval_builtin_ext(
             let fvs = eval_collect(prog, args[2], input, env, mut st)?
             let mut out: List[String] = list.with_capacity(list.len(fvs))
             for i in 0u64 .. list.len(fvs) {
-                let Str(fs) = view fvs[i] else {
-                    return Error(runtime_err("regex flags must be a string"))
+                match view fvs[i] {
+                    Str(fs) => list.push(mut out, clone(fs)),
+                    Null => list.push(mut out, string.new()),
+                    _ => return Error(runtime_err("regex flags must be a string")),
                 }
-                list.push(mut out, clone(fs))
             }
             take out
         } else {

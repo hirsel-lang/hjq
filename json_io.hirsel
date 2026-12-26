@@ -121,48 +121,26 @@ fn plain_end(b: Bytes, start: u64, ascii: bool) -> u64 noalloc {
     i
 }
 
-fn hex_val(b: u8) -> Option[u32] noalloc {
-    if b >= b'0' && b <= b'9' {
-        Some(int.widen(b - b'0'))
-    } else if b >= b'a' && b <= b'f' {
-        Some(int.widen(b - b'a') + 10)
-    } else if b >= b'A' && b <= b'F' {
-        Some(int.widen(b - b'A') + 10)
-    } else {
-        None
-    }
-}
-
 fn parse_hex4(raw: Bytes, mut at: u64) -> Result[u32, String] {
     if at + 4 > list.len(raw) {
         return Error("Invalid string: truncated \\u escape")
     }
     let mut cp: u32 = 0
     for _ in 0u64 .. 4 {
-        let Some(d) = hex_val(raw[at]) else {
+        let d = std.hex.digit(raw[at])
+        if d > 15 {
             return Error("Invalid string: invalid hex digit in \\u escape")
         }
-        cp = (cp << 4) | d
+        cp = (cp << 4) | int.widen(d)
         at += 1
     }
     Ok(cp)
 }
 
 pub fn push_codepoint(mut out: Bytes, cp: u32) {
-    if cp < 0x80 {
-        list.push(mut out, int.truncate(cp))
-    } else if cp < 0x800 {
-        list.push(mut out, int.truncate(0xC0 | (cp >> 6)))
-        list.push(mut out, int.truncate(0x80 | (cp & 0x3F)))
-    } else if cp < 0x10000 {
-        list.push(mut out, int.truncate(0xE0 | (cp >> 12)))
-        list.push(mut out, int.truncate(0x80 | ((cp >> 6) & 0x3F)))
-        list.push(mut out, int.truncate(0x80 | (cp & 0x3F)))
-    } else {
-        list.push(mut out, int.truncate(0xF0 | (cp >> 18)))
-        list.push(mut out, int.truncate(0x80 | ((cp >> 12) & 0x3F)))
-        list.push(mut out, int.truncate(0x80 | ((cp >> 6) & 0x3F)))
-        list.push(mut out, int.truncate(0x80 | (cp & 0x3F)))
+    let c = option.unwrap_or(char.from_u32(cp), '\u{FFFD}')
+    for i in 0u64 .. char.utf8_len(c) {
+        list.push(mut out, char.utf8_byte(c, i))
     }
 }
 
@@ -642,13 +620,14 @@ fn push_ascii(mut out: String, c: u8) {
 }
 
 fn push_hex4_lower[T](mut out: T, cp: u32, push: fn(mut T, u8)) {
-    let digits = b"0123456789abcdef"
+    let (h0, h1) = std.hex.encode_byte(int.truncate(cp >> 8), false)
+    let (h2, h3) = std.hex.encode_byte(int.truncate(cp & 0xFF), false)
     push(mut out, b'\\')
     push(mut out, b'u')
-    push(mut out, digits[int.widen((cp >> 12) & 0xF)])
-    push(mut out, digits[int.widen((cp >> 8) & 0xF)])
-    push(mut out, digits[int.widen((cp >> 4) & 0xF)])
-    push(mut out, digits[int.widen(cp & 0xF)])
+    push(mut out, h0)
+    push(mut out, h1)
+    push(mut out, h2)
+    push(mut out, h3)
 }
 
 pub fn write_json_string(mut out: Bytes, s: String, ascii: bool) {
@@ -693,7 +672,10 @@ fn write_quoted[T](
         } else if c < 0x20 {
             push_hex4_lower(mut out, int.widen(c), push)
         } else {
-            let (cp, width) = decode_utf8_at(b, i)
+            let Some((ch, next)) = string.next_scalar(s, i) else {
+                break
+            }
+            let cp = char.to_u32(ch)
             if cp <= 0xFFFF {
                 push_hex4_lower(mut out, cp, push)
             } else {
@@ -701,34 +683,12 @@ fn write_quoted[T](
                 push_hex4_lower(mut out, 0xD800 + (adj >> 10), push)
                 push_hex4_lower(mut out, 0xDC00 + (adj & 0x3FF), push)
             }
-            i += width
+            i = next
             continue
         }
         i += 1
     }
     push(mut out, b'"')
-}
-
-pub fn decode_utf8_at(b: Bytes, at: u64) -> (u32, u64) noalloc {
-    let n = list.len(b)
-    let c0: u32 = int.widen(b[at])
-    if c0 < 0x80 {
-        (c0, 1)
-    } else if c0 < 0xE0 && at + 1 < n {
-        let c1: u32 = int.widen(b[at + 1])
-        (((c0 & 0x1F) << 6) | (c1 & 0x3F), 2)
-    } else if c0 < 0xF0 && at + 2 < n {
-        let c1: u32 = int.widen(b[at + 1])
-        let c2: u32 = int.widen(b[at + 2])
-        (((c0 & 0x0F) << 12) | ((c1 & 0x3F) << 6) | (c2 & 0x3F), 3)
-    } else if at + 3 < n {
-        let c1: u32 = int.widen(b[at + 1])
-        let c2: u32 = int.widen(b[at + 2])
-        let c3: u32 = int.widen(b[at + 3])
-        (((c0 & 0x07) << 18) | ((c1 & 0x3F) << 12) | ((c2 & 0x3F) << 6) | (c3 & 0x3F), 4)
-    } else {
-        (0xFFFD, 1)
-    }
 }
 
 fn push_u64_digits[T](mut out: T, v: u64, push: fn(mut T, u8)) {

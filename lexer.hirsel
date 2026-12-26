@@ -101,17 +101,12 @@ fn lex_hex4(mut l: Lexer) -> Result[u32, CompileError] {
         let Some(c) = lex_peek(l) else {
             return Error(compile_err("Invalid escape: truncated \\u escape", l.line, l.col))
         }
-        let d: u32 = if c >= b'0' && c <= b'9' {
-            int.widen(c - b'0')
-        } else if c >= b'a' && c <= b'f' {
-            int.widen(c - b'a') + 10
-        } else if c >= b'A' && c <= b'F' {
-            int.widen(c - b'A') + 10
-        } else {
+        let d = std.hex.digit(c)
+        if d > 15 {
             return Error(compile_err("Invalid escape: invalid hex digit", l.line, l.col))
         }
         let _ = lex_bump(mut l)
-        cp = (cp << 4) | d
+        cp = (cp << 4) | int.widen(d)
     }
     Ok(cp)
 }

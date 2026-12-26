@@ -43,29 +43,19 @@ pub fn normalize_slice_bound(
 }
 
 pub fn str_char_len(s: String) -> u64 noalloc {
-    let b = string.as_bytes(s)
-    let n = list.len(b)
-    let mut count = 0u64
-    let mut i = 0u64
-    while i < n {
-        let (_, w) = decode_utf8_at(b, i)
-        i += w
-        count += 1
-    }
-    count
+    string.scalar_count(s)
 }
 
 pub fn str_slice_chars(s: String, start_c: u64, end_c: u64) -> String {
     if start_c >= end_c {
         return string.new()
     }
-    let b = string.as_bytes(s)
-    let n = list.len(b)
+    let n = string.byte_len(s)
     let mut ci = 0u64
     let mut i = 0u64
     let mut byte_start = n
     let mut byte_end = n
-    while i < n {
+    while let Some((_, next)) = string.next_scalar(s, i) {
         if ci == start_c {
             byte_start = i
         }
@@ -73,8 +63,7 @@ pub fn str_slice_chars(s: String, start_c: u64, end_c: u64) -> String {
             byte_end = i
             break
         }
-        let (_, w) = decode_utf8_at(b, i)
-        i += w
+        i = next
         ci += 1
     }
     if ci == start_c {
@@ -897,17 +886,13 @@ pub fn find_substr_indices(hay: String, needle: String) -> List[Value] {
     let mut byte_i = 0u64
     let mut char_i = 0u64
     while let Some(hit) = list.find_bytes(hb, byte_i, nb) {
-        while byte_i < hit {
-            let (_, w) = decode_utf8_at(hb, byte_i)
-            byte_i += w
-            char_i += 1
+        char_i += string.scalar_count(string.slice(hay, byte_i, hit))
+        list.push(mut out, number(float.from_int(char_i)))
+        let Some((_, next)) = string.next_scalar(hay, hit) else {
+            break
         }
-        if byte_i == hit {
-            list.push(mut out, number(float.from_int(char_i)))
-            let (_, w) = decode_utf8_at(hb, hit)
-            byte_i = hit + w
-            char_i += 1
-        }
+        byte_i = next
+        char_i += 1
     }
     take out
 }
