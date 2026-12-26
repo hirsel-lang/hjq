@@ -1094,8 +1094,15 @@ pub fn eval_builtin_ext(
                     }
                 } else if name == "match" {
                     let ms = regex_find_all(re, hay)
+                    let mut cursor = MatchCursor(
+                        byte_pos: 0,
+                        char_idx: 0,
+                        order: list.with_capacity(re.group_count * 2),
+                        indices: list.filled(re.group_count * 2, 0u64),
+                    )
                     for mi in 0u64 .. list.len(ms) {
-                        let fl = emit(mut st, regex_match_to_value(re, hay, ms[mi]))?
+                        let mv = regex_match_to_value(re, hay, ms[mi], mut cursor)
+                        let fl = emit(mut st, take mv)?
                         if fl != FlowNext {
                             return Ok(fl)
                         }

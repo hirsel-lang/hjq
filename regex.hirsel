@@ -698,40 +698,38 @@ fn run_vm_at(
     pos: u64,
     mut slots: List[u64],
     mut steps: u64,
-) -> Option[List[u64]] {
+) -> bool {
     let mut cur_pc = pc
     let mut cur_pos = pos
     let n = list.len(hay)
     loop {
         steps += 1
         if steps > 2000000 {
-            return None
+            return false
         }
         match view re.ops[cur_pc] {
-            OpDone => return Some(clone(slots)),
+            OpDone => return true,
             OpJmp(target) => {
                 cur_pc = target
             },
             OpSave(slot) => {
                 let old = slots[slot]
                 slots[slot] = cur_pos
-                let res = run_vm_at(re, hay, cur_pc + 1, cur_pos, mut slots, mut steps)
-                if let Some(_) = view res {
-                    return take res
+                if run_vm_at(re, hay, cur_pc + 1, cur_pos, mut slots, mut steps) {
+                    return true
                 }
                 slots[slot] = old
-                return None
+                return false
             },
             OpSplit(a, b) => {
-                let res = run_vm_at(re, hay, a, cur_pos, mut slots, mut steps)
-                if let Some(_) = view res {
-                    return take res
+                if run_vm_at(re, hay, a, cur_pos, mut slots, mut steps) {
+                    return true
                 }
                 cur_pc = b
             },
             OpChar(want, ic) => {
                 if cur_pos >= n {
-                    return None
+                    return false
                 }
                 let (cp, w) = decode_utf8_at(hay, cur_pos)
                 let ok = if ic {
@@ -740,29 +738,29 @@ fn run_vm_at(
                     cp == want
                 }
                 if !ok {
-                    return None
+                    return false
                 }
                 cur_pos += w
                 cur_pc += 1
             },
             OpDot(da) => {
                 if cur_pos >= n {
-                    return None
+                    return false
                 }
                 let (cp, w) = decode_utf8_at(hay, cur_pos)
                 if !da && cp == 10 {
-                    return None
+                    return false
                 }
                 cur_pos += w
                 cur_pc += 1
             },
             OpClass(cid, ic) => {
                 if cur_pos >= n {
-                    return None
+                    return false
                 }
                 let (cp, w) = decode_utf8_at(hay, cur_pos)
                 if !match_class(re.classes[cid], cp, ic) {
-                    return None
+                    return false
                 }
                 cur_pos += w
                 cur_pc += 1
@@ -770,14 +768,14 @@ fn run_vm_at(
             OpAnchorStart(multi) => {
                 let ok = cur_pos == 0 || (multi && cur_pos > 0 && hay[cur_pos - 1] == b'\n')
                 if !ok {
-                    return None
+                    return false
                 }
                 cur_pc += 1
             },
             OpAnchorEnd(multi) => {
                 let ok = cur_pos == n || (multi && cur_pos < n && hay[cur_pos] == b'\n')
                 if !ok {
-                    return None
+                    return false
                 }
                 cur_pc += 1
             },
@@ -786,7 +784,7 @@ fn run_vm_at(
                 let next_w = cur_pos < n && is_word_cp(int.widen(hay[cur_pos]))
                 let is_b = prev_w != next_w
                 if (neg && is_b) || (!neg && !is_b) {
-                    return None
+                    return false
                 }
                 cur_pc += 1
             },
@@ -797,17 +795,33 @@ fn run_vm_at(
 pub fn regex_find_from(re: CompiledRegex, hay_str: String, start_byte: u64) -> Option[ReMatch] {
     let hay = string.as_bytes(hay_str)
     let n = list.len(hay)
-    let slot_count = (re.group_count + 1) * 2
+    let mut first = 0u64
+    while let OpSave(_) = view re.ops[first] {
+        first += 1
+    }
     let mut pos = start_byte
+    let mut slots = list.filled((re.group_count + 1) * 2, RE_NONE)
     while pos <= n {
-        let mut slots: List[u64] = list.with_capacity(slot_count)
-        for _ in 0u64 .. slot_count {
-            list.push(mut slots, RE_NONE)
+        match view re.ops[first] {
+            OpAnchorStart(false) => {
+                if pos > 0 {
+                    return None
+                }
+            },
+            OpChar(cp, false) => {
+                if cp < 128 {
+                    pos = list.find_byte(hay, pos, n, int.narrow(cp))?
+                }
+            },
+            _ => {},
         }
         let mut steps = 0u64
-        if let Some(take found) = run_vm_at(re, hay, 0, pos, mut slots, mut steps) {
-            if !re.flags.ignore_empty || found[1] > found[0] {
-                return Some(ReMatch(slots: take found))
+        if run_vm_at(re, hay, 0, pos, mut slots, mut steps) {
+            if !re.flags.ignore_empty || slots[1] > slots[0] {
+                return Some(ReMatch(slots: take slots))
+            }
+            for i in 0u64 .. list.len(slots) {
+                slots[i] = RE_NONE
             }
         }
         if pos >= n {
@@ -848,31 +862,52 @@ pub fn regex_find_all(re: CompiledRegex, hay_str: String) -> List[ReMatch] {
     take out
 }
 
-pub fn byte_offset_to_char_index(s: String, byte_off: u64) -> u64 noalloc {
-    let b = string.as_bytes(s)
-    let n = list.len(b)
-    let limit = if byte_off < n {
-        byte_off
-    } else {
-        n
-    }
-    let mut chars = 0u64
-    let mut i = 0u64
-    while i < limit {
-        let (_, w) = decode_utf8_at(b, i)
-        i += w
-        chars += 1
-    }
-    chars
+type MatchCursor {
+    byte_pos: u64,
+    char_idx: u64,
+    order: List[u64],
+    indices: List[u64],
 }
 
-pub fn regex_match_to_value(re: CompiledRegex, hay_str: String, m: ReMatch) -> Value {
+fn advance_chars(mut cursor: MatchCursor, hay: String, end: u64) -> u64 noalloc {
+    if end > cursor.byte_pos {
+        cursor.char_idx += string.scalar_count(string.slice(hay, cursor.byte_pos, end))
+        cursor.byte_pos = end
+    }
+    cursor.char_idx
+}
+
+fn regex_match_to_value(
+    re: CompiledRegex,
+    hay_str: String,
+    m: ReMatch,
+    mut cursor: MatchCursor,
+) -> Value {
     let s0 = m.slots[0]
     let e0 = m.slots[1]
-    let off = byte_offset_to_char_index(hay_str, s0)
-    let end_c = byte_offset_to_char_index(hay_str, e0)
+    let off = advance_chars(mut cursor, hay_str, s0)
+    if re.group_count > 0 {
+        list.clear(mut cursor.order)
+        for i in 2u64 .. list.len(m.slots) {
+            if m.slots[i] != RE_NONE {
+                list.push(mut cursor.order, i)
+            }
+        }
+        list.sort(
+            mut cursor.order,
+            scoped fn(a: u64, b: u64) -> Order {
+                order.cmp(m.slots[a], m.slots[b])
+            },
+        )
+        for i in 0u64 .. list.len(cursor.order) {
+            let slot = cursor.order[i]
+            let index = advance_chars(mut cursor, hay_str, m.slots[slot])
+            cursor.indices[slot - 2] = index
+        }
+    }
+    let end_c = advance_chars(mut cursor, hay_str, e0)
     let matched = string.from(string.slice(hay_str, s0, e0))
-    let mut caps: List[Value] = list.new()
+    let mut caps: List[Value] = list.with_capacity(re.group_count)
     for g in 1u64 .. re.group_count + 1 {
         let gs = m.slots[g * 2]
         let ge = m.slots[g * 2 + 1]
@@ -882,8 +917,8 @@ pub fn regex_match_to_value(re: CompiledRegex, hay_str: String, m: ReMatch) -> V
             obj_set(mut cap_obj, "length", number(0.0))
             obj_set(mut cap_obj, "string", Null)
         } else {
-            let coff = byte_offset_to_char_index(hay_str, gs)
-            let cend = byte_offset_to_char_index(hay_str, ge)
+            let coff = cursor.indices[g * 2 - 2]
+            let cend = cursor.indices[g * 2 - 1]
             obj_set(mut cap_obj, "offset", number(float.from_int(coff)))
             obj_set(mut cap_obj, "length", number(float.from_int(cend - coff)))
             obj_set(mut cap_obj, "string", Str(string.from(string.slice(hay_str, gs, ge))))

@@ -127,11 +127,20 @@ pub fn obj_delete(mut o: ObjData, key: String) {
         return
     }
     let _ = list.remove(mut o.entries, pos)
-    if let Some(_) = view o.index {
-        o.index = None
-        if list.len(o.entries) > OBJ_INDEX_THRESHOLD {
-            obj_promote(mut o)
+    if let Some(take idx) = replace(mut o.index, None) {
+        let mut idx_m = take idx
+        let _ = map.remove(mut idx_m, key)
+        let n = list.len(o.entries)
+        for i in pos .. n {
+            let _ = map.update(
+                mut idx_m,
+                o.entries[i].key,
+                fn(mut old: u64) {
+                    old -= 1
+                },
+            )
         }
+        o.index = Some(take idx_m)
     }
 }
 
@@ -458,8 +467,9 @@ fn val_contains_depth(a: Value, b: Value, depth: u64) -> Result[bool, String] {
                 let nx = list.len(xs)
                 for j in 0u64 .. ny {
                     let mut found = false
+                    let rank = type_rank(ys[j])
                     for i in 0u64 .. nx {
-                        if val_type_name(xs[i]) == val_type_name(ys[j]) {
+                        if type_rank(xs[i]) == rank {
                             if val_contains_depth(xs[i], ys[j], depth + 1)? {
                                 found = true
                                 break
