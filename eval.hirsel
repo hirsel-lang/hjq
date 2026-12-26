@@ -25,23 +25,12 @@ pub type FuncEntry {
 pub type EvalState {
     vars: List[VarEntry],
     funcs: List[FuncEntry],
-    inputs: List[Value],
-    input_pos: u64,
-    input_line_number: u64,
-    input_filename: Option[String],
+    cursor: InputCursor,
     depth: u64,
 }
 
 pub fn eval_state_new() -> EvalState {
-    EvalState(
-        vars: list.new(),
-        funcs: list.new(),
-        inputs: list.new(),
-        input_pos: 0,
-        input_line_number: 1,
-        input_filename: None,
-        depth: 0,
-    )
+    EvalState(vars: list.new(), funcs: list.new(), cursor: empty_input(), depth: 0)
 }
 
 pub fn empty_env() -> EnvRef noalloc {
@@ -150,7 +139,7 @@ fn bind_pattern(
     orig_input: Value,
     env: EnvRef,
     mut st: EvalState,
-) -> Result[EnvRef, EvalError] {
+) -> Result[EnvRef, EvalError] waits {
     match view prog.patterns[pid] {
         PatVar(name) => Ok(env_bind_var(mut st, env, clone(name), val_clone(val))),
         PatArr(ps) => {
@@ -261,8 +250,8 @@ fn eval_bind_rhs(
     input: Value,
     env: EnvRef,
     mut st: EvalState,
-    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
-) -> Result[Flow, EvalError] {
+    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits,
+) -> Result[Flow, EvalError] waits {
     if let PatAlt(alts) = view prog.patterns[pat] {
         let mut all_vars: List[String] = list.new()
         collect_pat_vars(prog, pat, mut all_vars)
@@ -316,7 +305,7 @@ fn eval_single_opt(
     input: Value,
     env: EnvRef,
     mut st: EvalState,
-) -> Result[Option[Value], EvalError] {
+) -> Result[Option[Value], EvalError] waits {
     let mut found: Option[Value] = None
     let _ = eval_expr(
         prog,
@@ -324,7 +313,7 @@ fn eval_single_opt(
         input,
         env,
         mut st,
-        scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+        scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits {
             found = Some(take v)
             Ok(FlowBreak("__internal_single__"))
         },
@@ -338,7 +327,7 @@ pub fn eval_single(
     input: Value,
     env: EnvRef,
     mut st: EvalState,
-) -> Result[Value, EvalError] {
+) -> Result[Value, EvalError] waits {
     let mut found: Option[Value] = None
     let _ = eval_expr(
         prog,
@@ -346,7 +335,7 @@ pub fn eval_single(
         input,
         env,
         mut st,
-        scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+        scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits {
             found = Some(take v)
             Ok(FlowBreak("__internal_single__"))
         },
@@ -363,7 +352,7 @@ pub fn eval_collect(
     input: Value,
     env: EnvRef,
     mut st: EvalState,
-) -> Result[List[Value], EvalError] {
+) -> Result[List[Value], EvalError] waits {
     let mut out: List[Value] = list.new()
     let _ = eval_expr(
         prog,
@@ -371,7 +360,7 @@ pub fn eval_collect(
         input,
         env,
         mut st,
-        scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+        scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits {
             list.push(mut out, take v)
             Ok(FlowNext)
         },
@@ -382,8 +371,8 @@ pub fn eval_collect(
 fn eval_recurse_val(
     v: Value,
     mut st: EvalState,
-    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
-) -> Result[Flow, EvalError] {
+    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits,
+) -> Result[Flow, EvalError] waits {
     let f = emit(mut st, val_clone(v))?
     if f != FlowNext {
         return Ok(f)
@@ -420,8 +409,8 @@ fn eval_interp_rec(
     input: Value,
     env: EnvRef,
     mut st: EvalState,
-    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
-) -> Result[Flow, EvalError] {
+    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits,
+) -> Result[Flow, EvalError] waits {
     if idx >= list.len(parts) {
         return emit(mut st, Str(clone(acc)))
     }
@@ -460,8 +449,8 @@ fn eval_obj_pairs_rec(
     input: Value,
     env: EnvRef,
     mut st: EvalState,
-    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
-) -> Result[Flow, EvalError] {
+    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits,
+) -> Result[Flow, EvalError] waits {
     if idx >= list.len(pairs) {
         return emit(mut st, Obj(obj_clone(cur)))
     }
@@ -598,8 +587,8 @@ fn eval_if_chain(
     input: Value,
     env: EnvRef,
     mut st: EvalState,
-    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
-) -> Result[Flow, EvalError] {
+    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits,
+) -> Result[Flow, EvalError] waits {
     let cvals = eval_collect(prog, cond_id, input, env, mut st)?
     for i in 0u64 .. list.len(cvals) {
         if val_truthy(cvals[i]) {
@@ -653,8 +642,8 @@ fn call_user_func_args(
     caller_env: EnvRef,
     input: Value,
     mut st: EvalState,
-    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
-) -> Result[Flow, EvalError] {
+    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits,
+) -> Result[Flow, EvalError] waits {
     if arg_idx >= list.len(fparams) {
         return eval_expr(prog, fbody, input, call_env, mut st, emit)
     }
@@ -723,7 +712,7 @@ pub fn eval_paths_collect(
     input: Value,
     env: EnvRef,
     mut st: EvalState,
-) -> Result[List[List[Value]], EvalError] {
+) -> Result[List[List[Value]], EvalError] waits {
     let mut out: List[List[Value]] = list.new()
     let prefix: List[Value] = list.new()
     eval_paths_into(prog, expr_id, input, prefix, env, mut st, mut out)?
@@ -755,8 +744,8 @@ fn with_getpath_from(
     root: Value,
     path: List[Value],
     start: u64,
-    cb: scoped fn(v: Value) -> Result[(), EvalError],
-) -> Result[(), EvalError] {
+    cb: scoped fn(v: Value) -> Result[(), EvalError] waits,
+) -> Result[(), EvalError] waits {
     if start >= list.len(path) {
         return cb(root)
     }
@@ -836,7 +825,7 @@ fn eval_paths_into(
     env: EnvRef,
     mut st: EvalState,
     mut out: List[List[Value]],
-) -> Result[(), EvalError] {
+) -> Result[(), EvalError] waits {
     match view prog.exprs[expr_id] {
         EIdentity => {
             list.push(mut out, val_clone_list(prefix))
@@ -855,7 +844,7 @@ fn eval_paths_into(
                     cur,
                     base_paths[i],
                     p_len,
-                    scoped fn(bval: Value) -> Result[(), EvalError] {
+                    scoped fn(bval: Value) -> Result[(), EvalError] waits {
                         match bval {
                             Obj(_) | Null => {
                                 let mut p = val_clone_list(base_paths[i])
@@ -896,7 +885,7 @@ fn eval_paths_into(
                     cur,
                     base_paths[i],
                     p_len,
-                    scoped fn(bval: Value) -> Result[(), EvalError] {
+                    scoped fn(bval: Value) -> Result[(), EvalError] waits {
                         for j in 0u64 .. list.len(idx_vals) {
                             let mut handled = false
                             match view bval {
@@ -986,7 +975,7 @@ fn eval_paths_into(
                     cur,
                     base_paths[i],
                     p_len,
-                    scoped fn(bval: Value) -> Result[(), EvalError] {
+                    scoped fn(bval: Value) -> Result[(), EvalError] waits {
                         match bval {
                             Arr(xs) => {
                                 let n: i64 = int.narrow(list.len(xs))
@@ -1051,7 +1040,7 @@ fn eval_paths_into(
                     cur,
                     base_paths[i],
                     p_len,
-                    scoped fn(bval: Value) -> Result[(), EvalError] {
+                    scoped fn(bval: Value) -> Result[(), EvalError] waits {
                         match bval {
                             Arr(xs) => {
                                 for j in 0u64 .. list.len(xs) {
@@ -1101,7 +1090,7 @@ fn eval_paths_into(
                     cur,
                     mid_paths[i],
                     p_len,
-                    scoped fn(mval: Value) -> Result[(), EvalError] {
+                    scoped fn(mval: Value) -> Result[(), EvalError] waits {
                         eval_paths_into(prog, rhs, mval, mid_paths[i], env, mut st, mut out)
                     },
                 )?
@@ -1395,8 +1384,8 @@ fn eval_assign_owned(
     take input: Value,
     env: EnvRef,
     mut st: EvalState,
-    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
-) -> Result[Flow, EvalError] {
+    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits,
+) -> Result[Flow, EvalError] waits {
     let paths = eval_paths_collect(prog, lhs, input, env, mut st)?
     match op {
         AssignSet => {
@@ -1440,14 +1429,17 @@ fn eval_assign_owned(
                     doc,
                     paths[pi],
                     0,
-                    scoped fn(cur_val: Value) -> Result[(), EvalError] {
+                    scoped fn(cur_val: Value) -> Result[(), EvalError] waits {
                         let _ = eval_expr(
                             prog,
                             rhs,
                             cur_val,
                             env,
                             mut st,
-                            scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+                            scoped fn(
+                                mut st: EvalState,
+                                take v: Value,
+                            ) -> Result[Flow, EvalError] waits {
                                 first_val = Some(take v)
                                 Ok(FlowBreak("__internal_upd__"))
                             },
@@ -1517,7 +1509,7 @@ fn eval_assign_owned(
                             base_doc,
                             paths[pi],
                             0,
-                            scoped fn(cur_val: Value) -> Result[(), EvalError] {
+                            scoped fn(cur_val: Value) -> Result[(), EvalError] waits {
                                 next_v = Some(eval_binop_values(bin, cur_val, rvals[ri])?)
                                 Ok(())
                             },
@@ -1535,7 +1527,7 @@ fn eval_assign_owned(
                             doc,
                             paths[pi],
                             0,
-                            scoped fn(cur_val: Value) -> Result[(), EvalError] {
+                            scoped fn(cur_val: Value) -> Result[(), EvalError] waits {
                                 next_v = Some(eval_binop_values(bin, cur_val, rvals[ri])?)
                                 Ok(())
                             },
@@ -1563,8 +1555,8 @@ fn eval_assign(
     input: Value,
     env: EnvRef,
     mut st: EvalState,
-    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
-) -> Result[Flow, EvalError] {
+    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits,
+) -> Result[Flow, EvalError] waits {
     eval_assign_owned(prog, op, lhs, rhs, val_clone(input), env, mut st, emit)
 }
 
@@ -1622,8 +1614,8 @@ pub fn eval_expr_owned(
     take input: Value,
     env: EnvRef,
     mut st: EvalState,
-    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
-) -> Result[Flow, EvalError] {
+    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits,
+) -> Result[Flow, EvalError] waits {
     match view prog.exprs[expr_id] {
         EIdentity => emit(mut st, take input),
         EPipe(
@@ -1635,7 +1627,7 @@ pub fn eval_expr_owned(
             take input,
             env,
             mut st,
-            scoped fn(mut st: EvalState, take mid: Value) -> Result[Flow, EvalError] {
+            scoped fn(mut st: EvalState, take mid: Value) -> Result[Flow, EvalError] waits {
                 eval_expr_owned(prog, rhs, take mid, env, mut st, emit)
             },
         ),
@@ -1750,8 +1742,8 @@ pub fn eval_expr(
     input: Value,
     env: EnvRef,
     mut st: EvalState,
-    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
-) -> Result[Flow, EvalError] {
+    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits,
+) -> Result[Flow, EvalError] waits {
     if st.depth > 16384 {
         return Error(runtime_err("Maximum recursion depth exceeded"))
     }
@@ -1773,8 +1765,8 @@ fn eval_expr_loop(
     entry_vars: u64,
     entry_funcs: u64,
     mut st: EvalState,
-    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
-) -> Result[Flow, EvalError] {
+    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits,
+) -> Result[Flow, EvalError] waits {
     let mut cur_expr = expr_id
     let mut cur_env = env
     let mut cur_owned: Option[Value] = None
@@ -1844,8 +1836,8 @@ fn eval_expr_step(
     entry_vars: u64,
     entry_funcs: u64,
     mut st: EvalState,
-    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
-) -> Result[TailStep, EvalError] {
+    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits,
+) -> Result[TailStep, EvalError] waits {
     match view prog.exprs[expr_id] {
         EIdentity => Ok(StepDone(emit(mut st, val_clone(input))?)),
         ERecurse => Ok(StepDone(eval_recurse_val(input, mut st, emit)?)),
@@ -1889,7 +1881,7 @@ fn eval_expr_step(
                 input,
                 env,
                 mut st,
-                scoped fn(mut st: EvalState, take mid: Value) -> Result[Flow, EvalError] {
+                scoped fn(mut st: EvalState, take mid: Value) -> Result[Flow, EvalError] waits {
                     eval_expr_owned(prog, rhs, take mid, env, mut st, emit)
                 },
             )?
@@ -1903,7 +1895,7 @@ fn eval_expr_step(
                 input,
                 env,
                 mut st,
-                scoped fn(mut st: EvalState, take bound_v: Value) -> Result[Flow, EvalError] {
+                scoped fn(mut st: EvalState, take bound_v: Value) -> Result[Flow, EvalError] waits {
                     eval_bind_rhs(prog, pat, bound_v, rhs, input, env, mut st, emit)
                 },
             )?
@@ -1917,7 +1909,7 @@ fn eval_expr_step(
                     input,
                     env,
                     mut st,
-                    scoped fn(mut st: EvalState, take lv: Value) -> Result[Flow, EvalError] {
+                    scoped fn(mut st: EvalState, take lv: Value) -> Result[Flow, EvalError] waits {
                         if !val_truthy(lv) {
                             emit(mut st, Bool(false))
                         } else {
@@ -1930,7 +1922,7 @@ fn eval_expr_step(
                                 scoped fn(
                                     mut st: EvalState,
                                     take rv: Value,
-                                ) -> Result[Flow, EvalError] {
+                                ) -> Result[Flow, EvalError] waits {
                                     emit(mut st, Bool(val_truthy(rv)))
                                 },
                             )
@@ -1946,7 +1938,7 @@ fn eval_expr_step(
                     input,
                     env,
                     mut st,
-                    scoped fn(mut st: EvalState, take lv: Value) -> Result[Flow, EvalError] {
+                    scoped fn(mut st: EvalState, take lv: Value) -> Result[Flow, EvalError] waits {
                         if val_truthy(lv) {
                             emit(mut st, Bool(true))
                         } else {
@@ -1959,7 +1951,7 @@ fn eval_expr_step(
                                 scoped fn(
                                     mut st: EvalState,
                                     take rv: Value,
-                                ) -> Result[Flow, EvalError] {
+                                ) -> Result[Flow, EvalError] waits {
                                     emit(mut st, Bool(val_truthy(rv)))
                                 },
                             )
@@ -1976,7 +1968,7 @@ fn eval_expr_step(
                     input,
                     env,
                     mut st,
-                    scoped fn(mut st: EvalState, take lv: Value) -> Result[Flow, EvalError] {
+                    scoped fn(mut st: EvalState, take lv: Value) -> Result[Flow, EvalError] waits {
                         if val_truthy(lv) {
                             produced_truthy = true
                             emit(mut st, take lv)
@@ -2017,7 +2009,7 @@ fn eval_expr_step(
                 input,
                 env,
                 mut st,
-                scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+                scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits {
                     match val_neg(v) {
                         Ok(take nv) => emit(mut st, take nv),
                         Error(take msg) => Error(runtime_err(msg)),
@@ -2049,7 +2041,7 @@ fn eval_expr_step(
                 input,
                 env,
                 mut st,
-                scoped fn(mut st: EvalState, take bv: Value) -> Result[Flow, EvalError] {
+                scoped fn(mut st: EvalState, take bv: Value) -> Result[Flow, EvalError] waits {
                     match val_index_field(bv, key) {
                         Ok(take fv) => emit(mut st, take fv),
                         Error(take e) => {
@@ -2090,7 +2082,7 @@ fn eval_expr_step(
                 input,
                 env,
                 mut st,
-                scoped fn(mut st: EvalState, take bv: Value) -> Result[Flow, EvalError] {
+                scoped fn(mut st: EvalState, take bv: Value) -> Result[Flow, EvalError] waits {
                     for i in 0u64 .. list.len(idx_vals) {
                         match val_index_dynamic(bv, idx_vals[i]) {
                             Ok(take fv) => {
@@ -2146,7 +2138,7 @@ fn eval_expr_step(
                 input,
                 env,
                 mut st,
-                scoped fn(mut st: EvalState, take bv: Value) -> Result[Flow, EvalError] {
+                scoped fn(mut st: EvalState, take bv: Value) -> Result[Flow, EvalError] waits {
                     for si in 0u64 .. list.len(svals) {
                         for ei in 0u64 .. list.len(evals) {
                             match val_slice(bv, svals[si], evals[ei]) {
@@ -2207,7 +2199,7 @@ fn eval_expr_step(
                 input,
                 env,
                 mut st,
-                scoped fn(mut st: EvalState, take bv: Value) -> Result[Flow, EvalError] {
+                scoped fn(mut st: EvalState, take bv: Value) -> Result[Flow, EvalError] waits {
                     match bv {
                         Arr(xs) => {
                             for i in 0u64 .. list.len(xs) {
@@ -2258,7 +2250,7 @@ fn eval_expr_step(
                     input,
                     env,
                     mut st,
-                    scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+                    scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits {
                         list.push(mut items, take v)
                         Ok(FlowNext)
                     },
@@ -2347,7 +2339,7 @@ fn eval_expr_step(
                 input,
                 env,
                 mut st,
-                scoped fn(mut st: EvalState, take item: Value) -> Result[Flow, EvalError] {
+                scoped fn(mut st: EvalState, take item: Value) -> Result[Flow, EvalError] waits {
                     let saved_vars = list.len(st.vars)
                     let saved_funcs = list.len(st.funcs)
                     let new_env = bind_pattern(prog, pat, item, input, env, mut st)?
@@ -2363,7 +2355,7 @@ fn eval_expr_step(
                             scoped fn(
                                 mut st: EvalState,
                                 take nv: Value,
-                            ) -> Result[Flow, EvalError] {
+                            ) -> Result[Flow, EvalError] waits {
                                 next_acc = Some(take nv)
                                 Ok(FlowNext)
                             },
@@ -2378,7 +2370,7 @@ fn eval_expr_step(
                             scoped fn(
                                 mut st: EvalState,
                                 take nv: Value,
-                            ) -> Result[Flow, EvalError] {
+                            ) -> Result[Flow, EvalError] waits {
                                 next_acc = Some(take nv)
                                 Ok(FlowNext)
                             },
@@ -2408,7 +2400,10 @@ fn eval_expr_step(
                     input,
                     env,
                     mut st,
-                    scoped fn(mut st: EvalState, take item: Value) -> Result[Flow, EvalError] {
+                    scoped fn(
+                        mut st: EvalState,
+                        take item: Value,
+                    ) -> Result[Flow, EvalError] waits {
                         let saved_vars = list.len(st.vars)
                         let saved_funcs = list.len(st.funcs)
                         let new_env = bind_pattern(prog, pat, item, input, env, mut st)?

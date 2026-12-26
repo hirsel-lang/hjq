@@ -1,0 +1,243 @@
+pub fn open_file_under(root: Dir, path: String) -> Result[HostFile, String] waits {
+    let rel = if string.starts_with(path, "/") {
+        match std.dir.root(root) {
+            Ok(take rpath) => {
+                if rpath == "/" {
+                    string.from(string.slice(path, 1, string.byte_len(path)))
+                } else {
+                    let mut pref = string.from(rpath)
+                    if !string.ends_with(pref, "/") {
+                        string.push_char(mut pref, '/')
+                    }
+                    match string.strip_prefix(path, pref) {
+                        Some(rest) => string.from(rest),
+                        None => return Error(
+                            "hjq: error: cannot open file outside granted directory: \(path)",
+                        ),
+                    }
+                }
+            },
+            Error(_) => {
+                // Fallback: try stripping leading '/' in case root is '/' without ReadRoot
+                string.from(string.slice(path, 1, string.byte_len(path)))
+            },
+        }
+    } else if string.starts_with(path, "./") {
+        string.from(string.slice(path, 2, string.byte_len(path)))
+    } else {
+        clone(path)
+    }
+    match std.file.open(root, rel, Read) {
+        Ok(take f) => Ok(take f),
+        Error(_) => Error("hjq: error: Could not open file \(path)"),
+    }
+}
+
+type Operands {
+    root: Dir,
+    stdin_h: Stdin,
+    files: List[String],
+}
+
+pub type InputCursor {
+    operands: Option[Operands],
+    next_file: u64,
+    filename: Option[String],
+    file: Option[HostFile],
+    active: bool,
+    eof: bool,
+    raw: bool,
+    slurp: bool,
+    buf: Bytes,
+    pos: u64,
+    lines: u64,
+}
+
+fn empty_input() -> InputCursor {
+    InputCursor(
+        operands: None,
+        next_file: 0,
+        filename: None,
+        file: None,
+        active: false,
+        eof: false,
+        raw: false,
+        slurp: false,
+        buf: list.new(),
+        pos: 0,
+        lines: 0,
+    )
+}
+
+pub fn command_input(
+    root: Dir,
+    stdin_h: Stdin,
+    files: List[String],
+    raw: bool,
+    slurp: bool,
+) -> InputCursor {
+    let mut c = empty_input()
+    c.operands = Some(Operands(root: root, stdin_h: stdin_h, files: clone(files)))
+    c.raw = raw
+    c.slurp = slurp
+    take c
+}
+
+fn start_file(mut c: InputCursor) -> Result[bool, EvalError] waits {
+    let Some(args) = view c.operands else {
+        return Ok(false)
+    }
+    let n = list.len(args.files)
+    if c.next_file >= n && (c.next_file > 0 || n > 0) {
+        return Ok(false)
+    }
+    let i = c.next_file
+    c.next_file += 1
+    if n == 0 || args.files[i] == "-" {
+        c.filename = Some("<stdin>")
+    } else {
+        c.filename = Some(clone(args.files[i]))
+        match open_file_under(args.root, args.files[i]) {
+            Ok(take f) => {
+                c.file = Some(take f)
+            },
+            Error(take msg) => return Error(HaltErr(2, Some(Str(take msg)))),
+        }
+    }
+    c.lines = 0
+    c.pos = 0
+    list.clear(mut c.buf)
+    c.eof = false
+    c.active = true
+    Ok(true)
+}
+
+fn refill(mut c: InputCursor) -> Result[(), EvalError] waits {
+    if c.pos > 0 {
+        list.drop_prefix(mut c.buf, c.pos)
+        c.pos = 0
+    }
+    if list.capacity(c.buf) - list.len(c.buf) < 65536 {
+        list.reserve(mut c.buf, 65536)
+    }
+    let read = match replace(mut c.file, None) {
+        Some(take f) => {
+            let mut file = take f
+            let result = std.file.read_into(mut file, mut c.buf)
+            c.file = Some(take file)
+            match result {
+                Ok(n) => n,
+                Error(_) => return Error(HaltErr(5, Some(Str("hjq: error reading input file")))),
+            }
+        },
+        None => {
+            let Some(args) = view c.operands else {
+                c.eof = true
+                return Ok(())
+            }
+            match stdin.read(args.stdin_h, mut c.buf, Never) {
+                Ok(n) => n,
+                Error(_) => return Error(HaltErr(5, Some(Str("hjq: error reading stdin")))),
+            }
+        },
+    }
+    c.eof = read == 0
+    Ok(())
+}
+
+fn input_line(c: InputCursor) -> u64 {
+    if !c.raw && c.active {
+        if let Some(_) = list.find_byte(c.buf, c.pos, list.len(c.buf), b'\n') {
+            return c.lines + 1
+        }
+    }
+    c.lines
+}
+
+fn input_string(b: Bytes) -> String {
+    match string.view_utf8(b) {
+        Some(s) => clone(s),
+        None => string.lossy_utf8(b),
+    }
+}
+
+fn next_record(mut c: InputCursor) -> Result[Option[Value], EvalError] waits {
+    let mut frame = frame_cursor()
+    let mut scanned = 0u64
+    loop {
+        if !c.active && !start_file(mut c)? {
+            return Ok(None)
+        }
+        let n = list.len(c.buf)
+        if c.raw {
+            if let Some(end) = list.find_byte(c.buf, c.pos + scanned, n, b'\n') {
+                let v = input_string(list.slice(c.buf, c.pos, end))
+                c.pos = end + 1
+                c.lines += 1
+                return Ok(Some(Str(take v)))
+            }
+            if c.eof && c.pos < n {
+                let v = input_string(list.slice(c.buf, c.pos, n))
+                c.pos = n
+                return Ok(Some(Str(take v)))
+            }
+            scanned = n - c.pos
+        } else {
+            match resume_json_frame(c.buf, c.pos, c.eof, mut frame) {
+                FrameValue(start, end) => {
+                    let result = parse_json_one(list.slice(c.buf, start, end))
+                    c.lines += list.count_byte(c.buf, c.pos, end, b'\n')
+                    c.pos = if end > start {
+                        end
+                    } else {
+                        start + 1
+                    }
+                    return match take result {
+                        Ok(take val) => Ok(Some(take val)),
+                        Error(take msg) => Error(runtime_err(msg)),
+                    }
+                },
+                FrameEmpty => {
+                    c.lines += list.count_byte(c.buf, c.pos, n, b'\n')
+                    c.pos = n
+                },
+                FrameNeedMore => {},
+                FrameError(take msg) => return Error(runtime_err(msg)),
+            }
+        }
+        if c.eof {
+            c.active = false
+            c.file = None
+            scanned = 0
+        } else {
+            refill(mut c)?
+        }
+    }
+}
+
+pub fn pull_input(mut c: InputCursor) -> Result[Option[Value], EvalError] waits {
+    if !c.slurp {
+        return next_record(mut c)
+    }
+    c.slurp = false
+    if c.raw {
+        let mut raw_buf: Bytes = list.new()
+        while start_file(mut c)? {
+            while !c.eof {
+                refill(mut c)?
+                let n = list.len(c.buf)
+                c.lines += list.count_byte(c.buf, 0, n, b'\n')
+                list.append(mut raw_buf, c.buf)
+                c.pos = n
+            }
+            c.active = false
+            c.file = None
+        }
+        return Ok(Some(Str(input_string(raw_buf))))
+    }
+    let mut all: List[Value] = list.new()
+    while let Some(take v) = next_record(mut c)? {
+        list.push(mut all, take v)
+    }
+    Ok(Some(array(take all)))
+}

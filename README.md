@@ -42,6 +42,8 @@ hjq [options] [--] FILTER [file...]
 - `4`: `-e` and no values were emitted
 - `5`: JSON parse or runtime evaluation error (or custom `halt_error(N)` code)
 
+The CLI and the `input` and `inputs` filters share one lazy cursor over files and stdin. `-n` starts with null and leaves the first record available to an explicit pull. At EOF, `inputs` produces no more values and `input` raises the catchable error `"break"`.
+
 ## Reusable Library API (`hjq`)
 
 The `hjq` library module can be imported by other Hirsel packages:
@@ -53,6 +55,8 @@ The `hjq` library module can be imported by other Hirsel packages:
 - `hjq.eval_with_vars(prog: Program, input: Value, vars: List[(String, Value)]) -> Result[List[Value], EvalError]`
 - `hjq.eval_stream(prog: Program, input: Value, vars: List[(String, Value)], emit: scoped fn(take v: Value) -> Result[Flow, EvalError]) -> Result[Flow, EvalError]`
 - `hjq.eval_json(filter: String, json_input: String) -> Result[List[String], String]`
+
+Evaluation functions carry Hirsel’s `waits` effect. The convenience functions above use an empty input cursor. For explicit pulls, set `eval_state_new().cursor` on a mutable state with `command_input` and use `eval_expr` or `eval_expr_owned`.
 
 ## Architecture
 

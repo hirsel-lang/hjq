@@ -44,43 +44,8 @@ fn write_err_line(err: Stderr, msg: String) waits {
     let _ = stderr.write_line(err, msg)
 }
 
-fn open_file_under(root: Dir, path: String) -> Result[HostFile, String] waits {
-    let rel = if string.starts_with(path, "/") {
-        match std.dir.root(root) {
-            Ok(take rpath) => {
-                if rpath == "/" {
-                    string.from(string.slice(path, 1, string.byte_len(path)))
-                } else {
-                    let mut pref = string.from(rpath)
-                    if !string.ends_with(pref, "/") {
-                        string.push_char(mut pref, '/')
-                    }
-                    match string.strip_prefix(path, pref) {
-                        Some(rest) => string.from(rest),
-                        None => return Error(
-                            "hjq: error: cannot open file outside granted directory: \(path)",
-                        ),
-                    }
-                }
-            },
-            Error(_) => {
-                // Fallback: try stripping leading '/' in case root is '/' without ReadRoot
-                string.from(string.slice(path, 1, string.byte_len(path)))
-            },
-        }
-    } else if string.starts_with(path, "./") {
-        string.from(string.slice(path, 2, string.byte_len(path)))
-    } else {
-        clone(path)
-    }
-    match std.file.open(root, rel, Read) {
-        Ok(take f) => Ok(take f),
-        Error(_) => Error("hjq: error: Could not open file \(path)"),
-    }
-}
-
 fn read_file_all(root: Dir, path: String) -> Result[Bytes, String] waits {
-    let mut f = open_file_under(root, path)?
+    let mut f = hjq.open_file_under(root, path)?
     let mut raw: Bytes = list.new()
     loop {
         if list.len(raw) == list.capacity(raw) {
@@ -326,7 +291,8 @@ fn write_out_bytes(mut writer: std.io.Out, data: Bytes) -> Result[(), Exit] wait
 fn run_one_value(
     prog: hjq.Program,
     take val: hjq.Value,
-    vars: List[(String, hjq.Value)],
+    env: hjq.EnvRef,
+    mut st: hjq.EvalState,
     cfg: CliConfig,
     mut scratch: Bytes,
     mut writer: std.io.Out,
@@ -335,13 +301,26 @@ fn run_one_value(
 ) -> Result[(), Exit] waits {
     list.clear(mut scratch)
     let mut nul_err: Option[String] = None
-    let eval_res = hjq.eval_stream_owned(
+    let eval_res = hjq.eval_expr_owned(
         prog,
+        prog.root,
         take val,
-        vars,
-        scoped fn(take out_v: hjq.Value) -> Result[hjq.Flow, hjq.EvalError] {
+        env,
+        mut st,
+        scoped fn(
+            mut _st: hjq.EvalState,
+            take out_v: hjq.Value,
+        ) -> Result[hjq.Flow, hjq.EvalError] waits {
             match emit_formatted_value(out_v, cfg, mut scratch, mut stats) {
-                Ok(()) => Ok(hjq.FlowNext),
+                Ok(()) => {
+                    if list.len(scratch) >= 65536 && !cfg.raw_output0 {
+                        if let Error(_) = write_out_bytes(mut writer, scratch) {
+                            return Ok(hjq.FlowHalt(5))
+                        }
+                        list.clear(mut scratch)
+                    }
+                    Ok(hjq.FlowNext)
+                },
                 Error(take msg) => {
                     nul_err = Some(take msg)
                     Ok(hjq.FlowHalt(5))
@@ -384,241 +363,6 @@ fn run_one_value(
             Error(Exit(status: code))
         },
     }
-}
-
-type StreamSrc {
-    stdin_h: Stdin,
-    file_h: Option[HostFile],
-}
-
-fn src_stdin(i: Stdin) -> StreamSrc noalloc {
-    StreamSrc(stdin_h: i, file_h: None)
-}
-
-fn src_file(i: Stdin, take f: HostFile) -> StreamSrc noalloc {
-    StreamSrc(stdin_h: i, file_h: Some(take f))
-}
-
-fn read_chunk(mut src: StreamSrc, mut buf: Bytes) -> Result[u64, String] waits {
-    if list.capacity(buf) - list.len(buf) < 65536 {
-        list.reserve(mut buf, 65536)
-    }
-    match replace(mut src.file_h, None) {
-        Some(take f) => {
-            let mut fm = take f
-            let res = std.file.read_into(mut fm, mut buf)
-            src.file_h = Some(take fm)
-            match res {
-                Ok(n) => Ok(n),
-                Error(_) => Error("hjq: error reading input file"),
-            }
-        },
-        None => match stdin.read(src.stdin_h, mut buf, Never) {
-            Ok(n) => Ok(n),
-            Error(_) => Error("hjq: error reading stdin"),
-        },
-    }
-}
-
-fn process_json_stream_source(
-    mut src: StreamSrc,
-    prog: hjq.Program,
-    vars: List[(String, hjq.Value)],
-    cfg: CliConfig,
-    mut scratch: Bytes,
-    mut writer: std.io.Out,
-    err: Stderr,
-    mut stats: RunStats,
-    slurp_mode: bool,
-    mut slurp_acc: List[hjq.Value],
-) -> Result[(), Exit] waits {
-    let mut buf: Bytes = list.with_capacity(65536)
-    let mut frame = hjq.frame_cursor()
-    let mut pos = 0u64
-    let mut eof = false
-    loop {
-        if stats.halted {
-            break
-        }
-        match hjq.resume_json_frame(buf, pos, eof, mut frame) {
-            hjq.FrameValue(vs, ve) => {
-                let slice = list.slice(buf, vs, ve)
-                let val = match hjq.parse_json_one(slice) {
-                    Ok(take v) => take v,
-                    Error(take msg) => {
-                        let _ = std.io.flush(mut writer)
-                        write_err_line(err, "hjq: parse error: \(msg)")
-                        return Error(Exit(status: 5))
-                    },
-                }
-                pos = ve
-                if slurp_mode {
-                    list.push(mut slurp_acc, take val)
-                } else {
-                    run_one_value(
-                        prog,
-                        take val,
-                        vars,
-                        cfg,
-                        mut scratch,
-                        mut writer,
-                        err,
-                        mut stats,
-                    )?
-                }
-            },
-            hjq.FrameEmpty => {
-                if eof {
-                    break
-                }
-                list.clear(mut buf)
-                pos = 0
-                match read_chunk(mut src, mut buf) {
-                    Ok(0) => {
-                        eof = true
-                    },
-                    Ok(_) => {},
-                    Error(take msg) => {
-                        let _ = std.io.flush(mut writer)
-                        write_err_line(err, msg)
-                        return Error(Exit(status: 5))
-                    },
-                }
-            },
-            hjq.FrameNeedMore => {
-                if pos > 0 {
-                    list.drop_prefix(mut buf, pos)
-                    pos = 0
-                }
-                match read_chunk(mut src, mut buf) {
-                    Ok(0) => {
-                        eof = true
-                    },
-                    Ok(_) => {},
-                    Error(take msg) => {
-                        let _ = std.io.flush(mut writer)
-                        write_err_line(err, msg)
-                        return Error(Exit(status: 5))
-                    },
-                }
-            },
-            hjq.FrameError(take msg) => {
-                let _ = std.io.flush(mut writer)
-                write_err_line(err, "hjq: parse error: \(msg)")
-                return Error(Exit(status: 5))
-            },
-        }
-        if pos > 32768 {
-            list.drop_prefix(mut buf, pos)
-            pos = 0
-        }
-    }
-    Ok(())
-}
-
-fn read_input_all_bytes(mut src: StreamSrc, mut out: Bytes) -> Result[(), String] waits {
-    loop {
-        match read_chunk(mut src, mut out) {
-            Ok(0) => return Ok(()),
-            Ok(_) => {},
-            Error(take msg) => return Error(take msg),
-        }
-    }
-}
-
-fn process_raw_lines_source(
-    mut src: StreamSrc,
-    prog: hjq.Program,
-    vars: List[(String, hjq.Value)],
-    cfg: CliConfig,
-    mut scratch: Bytes,
-    mut writer: std.io.Out,
-    err: Stderr,
-    mut stats: RunStats,
-) -> Result[(), Exit] waits {
-    let mut raw: Bytes = list.with_capacity(65536)
-    let mut pos = 0u64
-    let mut eof = false
-    loop {
-        if stats.halted {
-            break
-        }
-        let n = list.len(raw)
-        let mut nl_at: Option[u64] = None
-        for i in pos .. n {
-            if raw[i] == b'\n' {
-                nl_at = Some(i)
-                break
-            }
-        }
-        match nl_at {
-            Some(nl) => {
-                let line_end = if nl > pos && raw[nl - 1] == b'\r' {
-                    nl - 1
-                } else {
-                    nl
-                }
-                let line_slice = list.slice(raw, pos, line_end)
-                let line_str = match string.view_utf8(line_slice) {
-                    Some(s) => string.from(s),
-                    None => string.lossy_utf8(line_slice),
-                }
-                pos = nl + 1
-                run_one_value(
-                    prog,
-                    hjq.Str(take line_str),
-                    vars,
-                    cfg,
-                    mut scratch,
-                    mut writer,
-                    err,
-                    mut stats,
-                )?
-                if pos > 32768 {
-                    list.drop_prefix(mut raw, pos)
-                    pos = 0
-                }
-            },
-            None => {
-                if eof {
-                    if pos < n {
-                        let line_slice = list.slice(raw, pos, n)
-                        let line_str = match string.view_utf8(line_slice) {
-                            Some(s) => string.from(s),
-                            None => string.lossy_utf8(line_slice),
-                        }
-                        run_one_value(
-                            prog,
-                            hjq.Str(take line_str),
-                            vars,
-                            cfg,
-                            mut scratch,
-                            mut writer,
-                            err,
-                            mut stats,
-                        )?
-                    }
-                    break
-                }
-                if pos > 0 {
-                    list.drop_prefix(mut raw, pos)
-                    pos = 0
-                }
-                match read_chunk(mut src, mut raw) {
-                    Ok(0) => {
-                        eof = true
-                    },
-                    Ok(_) => {},
-                    Error(take msg) => {
-                        let _ = std.io.flush(mut writer)
-                        write_err_line(err, msg)
-                        return Error(Exit(status: 5))
-                    },
-                }
-            },
-        }
-    }
-    Ok(())
 }
 
 pub fn main(
@@ -729,181 +473,44 @@ pub fn main(
     let mut writer = std.io.out(out, 65536)
     let mut scratch: Bytes = list.with_capacity(4096)
     let mut stats = RunStats(output_count: 0, last_truthy: false, halted: false, halt_code: 0)
+    let mut st = hjq.eval_state_new()
+    st.cursor = hjq.command_input(root, input, cfg.files, cfg.raw_input, cfg.slurp)
+    let mut env = hjq.empty_env()
+    for i in 0u64 .. list.len(vars) {
+        let (vn, vv) = view vars[i]
+        env = hjq.env_bind_var(mut st, env, clone(vn), hjq.val_clone(vv))
+    }
     if cfg.null_input {
-        run_one_value(prog, hjq.Null, vars, cfg, mut scratch, mut writer, err, mut stats)?
-    } else if cfg.raw_input && cfg.slurp {
-        let mut all_raw: Bytes = list.new()
-        if list.len(cfg.files) == 0 {
-            let mut src = src_stdin(input)
-            if let Error(take msg) = read_input_all_bytes(mut src, mut all_raw) {
-                write_err_line(err, msg)
-                return Error(Exit(status: 5))
-            }
-        } else {
-            for fi in 0u64 .. list.len(cfg.files) {
-                let mut src = if cfg.files[fi] == "-" {
-                    src_stdin(input)
-                } else {
-                    match open_file_under(root, cfg.files[fi]) {
-                        Ok(take f) => src_file(input, take f),
-                        Error(take msg) => {
-                            write_err_line(err, msg)
-                            return Error(Exit(status: 2))
-                        },
-                    }
-                }
-                if let Error(take msg) = read_input_all_bytes(mut src, mut all_raw) {
-                    write_err_line(err, msg)
-                    return Error(Exit(status: 5))
-                }
-            }
-        }
-        let text = match string.from_utf8(take all_raw) {
-            Ok(take s) => take s,
-            Error(take bad) => string.lossy_utf8(bad),
-        }
-        run_one_value(prog, hjq.Str(take text), vars, cfg, mut scratch, mut writer, err, mut stats)?
-    } else if cfg.raw_input {
-        if list.len(cfg.files) == 0 {
-            let mut src = src_stdin(input)
-            process_raw_lines_source(
-                mut src,
-                prog,
-                vars,
-                cfg,
-                mut scratch,
-                mut writer,
-                err,
-                mut stats,
-            )?
-        } else {
-            for fi in 0u64 .. list.len(cfg.files) {
-                if stats.halted {
-                    break
-                }
-                let mut src = if cfg.files[fi] == "-" {
-                    src_stdin(input)
-                } else {
-                    match open_file_under(root, cfg.files[fi]) {
-                        Ok(take f) => src_file(input, take f),
-                        Error(take msg) => {
-                            let _ = std.io.flush(mut writer)
-                            write_err_line(err, msg)
-                            return Error(Exit(status: 2))
-                        },
-                    }
-                }
-                process_raw_lines_source(
-                    mut src,
-                    prog,
-                    vars,
-                    cfg,
-                    mut scratch,
-                    mut writer,
-                    err,
-                    mut stats,
-                )?
-            }
-        }
-    } else if cfg.slurp {
-        let mut slurp_acc: List[hjq.Value] = list.new()
-        if list.len(cfg.files) == 0 {
-            let mut src = src_stdin(input)
-            process_json_stream_source(
-                mut src,
-                prog,
-                vars,
-                cfg,
-                mut scratch,
-                mut writer,
-                err,
-                mut stats,
-                true,
-                mut slurp_acc,
-            )?
-        } else {
-            for fi in 0u64 .. list.len(cfg.files) {
-                let mut src = if cfg.files[fi] == "-" {
-                    src_stdin(input)
-                } else {
-                    match open_file_under(root, cfg.files[fi]) {
-                        Ok(take f) => src_file(input, take f),
-                        Error(take msg) => {
-                            let _ = std.io.flush(mut writer)
-                            write_err_line(err, msg)
-                            return Error(Exit(status: 2))
-                        },
-                    }
-                }
-                process_json_stream_source(
-                    mut src,
-                    prog,
-                    vars,
-                    cfg,
-                    mut scratch,
-                    mut writer,
-                    err,
-                    mut stats,
-                    true,
-                    mut slurp_acc,
-                )?
-            }
-        }
-        run_one_value(
-            prog,
-            hjq.array(take slurp_acc),
-            vars,
-            cfg,
-            mut scratch,
-            mut writer,
-            err,
-            mut stats,
-        )?
+        run_one_value(prog, hjq.Null, env, mut st, cfg, mut scratch, mut writer, err, mut stats)?
     } else {
-        let mut no_slurp: List[hjq.Value] = list.new()
-        if list.len(cfg.files) == 0 {
-            let mut src = src_stdin(input)
-            process_json_stream_source(
-                mut src,
-                prog,
-                vars,
-                cfg,
-                mut scratch,
-                mut writer,
-                err,
-                mut stats,
-                false,
-                mut no_slurp,
-            )?
-        } else {
-            for fi in 0u64 .. list.len(cfg.files) {
-                if stats.halted {
-                    break
-                }
-                let mut src = if cfg.files[fi] == "-" {
-                    src_stdin(input)
-                } else {
-                    match open_file_under(root, cfg.files[fi]) {
-                        Ok(take f) => src_file(input, take f),
-                        Error(take msg) => {
-                            let _ = std.io.flush(mut writer)
-                            write_err_line(err, msg)
-                            return Error(Exit(status: 2))
-                        },
-                    }
-                }
-                process_json_stream_source(
-                    mut src,
+        while !stats.halted {
+            match hjq.pull_input(mut st.cursor) {
+                Ok(
+                    Some(take val),
+                ) => run_one_value(
                     prog,
-                    vars,
+                    take val,
+                    env,
+                    mut st,
                     cfg,
                     mut scratch,
                     mut writer,
                     err,
                     mut stats,
-                    false,
-                    mut no_slurp,
-                )?
+                )?,
+                Ok(None) => break,
+                Error(hjq.RuntimeErr(take ev)) => {
+                    let _ = std.io.flush(mut writer)
+                    write_err_line(err, "hjq: parse error: \(hjq.val_tostring(ev))")
+                    return Error(Exit(status: 5))
+                },
+                Error(hjq.HaltErr(code, msg)) => {
+                    let _ = std.io.flush(mut writer)
+                    if let Some(ev) = msg {
+                        write_err_line(err, hjq.val_tostring(ev))
+                    }
+                    return Error(Exit(status: code))
+                },
             }
         }
     }

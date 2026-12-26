@@ -241,8 +241,8 @@ fn eval_walk(
     v: Value,
     env: EnvRef,
     mut st: EvalState,
-    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
-) -> Result[Flow, EvalError] {
+    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits,
+) -> Result[Flow, EvalError] waits {
     match v {
         Arr(xs) => {
             let mut next_arr: List[Value] = list.with_capacity(list.len(xs))
@@ -254,7 +254,7 @@ fn eval_walk(
                     xs[i],
                     env,
                     mut st,
-                    scoped fn(mut st: EvalState, take wv: Value) -> Result[Flow, EvalError] {
+                    scoped fn(mut st: EvalState, take wv: Value) -> Result[Flow, EvalError] waits {
                         got = Some(take wv)
                         Ok(FlowNext)
                     },
@@ -275,7 +275,7 @@ fn eval_walk(
                     o.entries[i].val,
                     env,
                     mut st,
-                    scoped fn(mut st: EvalState, take wv: Value) -> Result[Flow, EvalError] {
+                    scoped fn(mut st: EvalState, take wv: Value) -> Result[Flow, EvalError] waits {
                         got = Some(take wv)
                         Ok(FlowNext)
                     },
@@ -297,8 +297,8 @@ fn eval_recurse_custom(
     v: Value,
     env: EnvRef,
     mut st: EvalState,
-    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
-) -> Result[Flow, EvalError] {
+    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits,
+) -> Result[Flow, EvalError] waits {
     let mut cur = val_clone(v)
     loop {
         let fl = emit(mut st, val_clone(cur))?
@@ -358,8 +358,8 @@ fn emit_all_paths(
     filter_opt: Option[u64],
     env: EnvRef,
     mut st: EvalState,
-    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
-) -> Result[Flow, EvalError] {
+    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits,
+) -> Result[Flow, EvalError] waits {
     match v {
         Arr(xs) => {
             for i in 0u64 .. list.len(xs) {
@@ -448,8 +448,8 @@ fn emit_combinations_rec(
     idx: u64,
     mut acc: List[Value],
     mut st: EvalState,
-    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
-) -> Result[Flow, EvalError] {
+    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits,
+) -> Result[Flow, EvalError] waits {
     if idx >= list.len(arrays) {
         return emit(mut st, array(val_clone_list(acc)))
     }
@@ -474,7 +474,7 @@ fn key_at(keys: SortKeys, i: u64) -> View[List[Value]] in keys {
     list.slice(keys.values, keys.offsets[i], keys.offsets[i + 1])
 }
 
-fn sort_keyed_indices(keys: SortKeys) -> Result[List[u64], EvalError] {
+fn sort_keyed_indices(keys: SortKeys) -> Result[List[u64], EvalError] waits {
     let n = list.len(keys.offsets) - 1
     let mut idxs: List[u64] = list.with_capacity(n)
     for i in 0u64 .. n {
@@ -505,7 +505,7 @@ fn compute_sort_keys(
     xs: List[Value],
     env: EnvRef,
     mut st: EvalState,
-) -> Result[SortKeys, EvalError] {
+) -> Result[SortKeys, EvalError] waits {
     let n = list.len(xs)
     let mut values: List[Value] = list.with_capacity(n)
     let mut offsets: List[u64] = list.with_capacity(n + 1)
@@ -517,7 +517,7 @@ fn compute_sort_keys(
             xs[i],
             env,
             mut st,
-            scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+            scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits {
                 list.push(mut values, take v)
                 Ok(FlowNext)
             },
@@ -534,8 +534,8 @@ pub fn eval_builtin(
     input: Value,
     env: EnvRef,
     mut st: EvalState,
-    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
-) -> Result[Flow, EvalError] {
+    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits,
+) -> Result[Flow, EvalError] waits {
     let arity = list.len(args)
     if name == "empty" && arity == 0 {
         return Ok(FlowNext)
@@ -550,7 +550,7 @@ pub fn eval_builtin(
             input,
             env,
             mut st,
-            scoped fn(mut st: EvalState, take cv: Value) -> Result[Flow, EvalError] {
+            scoped fn(mut st: EvalState, take cv: Value) -> Result[Flow, EvalError] waits {
                 if val_truthy(cv) {
                     emit(mut st, val_clone(input))
                 } else {
@@ -605,19 +605,13 @@ pub fn eval_builtin(
         return emit(mut st, Obj(obj_empty()))
     }
     if name == "input" && arity == 0 {
-        if st.input_pos < list.len(st.inputs) {
-            let idx = st.input_pos
-            st.input_pos += 1
-            let v = val_clone(st.inputs[idx])
-            return emit(mut st, take v)
+        let Some(take v) = pull_input(mut st.cursor)? else {
+            return Error(runtime_err("break"))
         }
-        return Error(runtime_err("break"))
+        return emit(mut st, take v)
     }
     if name == "inputs" && arity == 0 {
-        while st.input_pos < list.len(st.inputs) {
-            let idx = st.input_pos
-            st.input_pos += 1
-            let v = val_clone(st.inputs[idx])
+        while let Some(take v) = pull_input(mut st.cursor)? {
             let fl = emit(mut st, take v)?
             if fl != FlowNext {
                 return Ok(fl)
@@ -626,11 +620,11 @@ pub fn eval_builtin(
         return Ok(FlowNext)
     }
     if name == "input_line_number" && arity == 0 {
-        let ln = st.input_line_number
-        return emit(mut st, number(float.from_int(ln)))
+        let line = input_line(st.cursor)
+        return emit(mut st, number(float.from_int(line)))
     }
     if name == "input_filename" && arity == 0 {
-        let filename = match view st.input_filename {
+        let filename = match view st.cursor.filename {
             Some(f) => Str(clone(f)),
             None => Null,
         }
@@ -872,7 +866,10 @@ pub fn eval_builtin(
                         xs[i],
                         env,
                         mut st,
-                        scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+                        scoped fn(
+                            mut st: EvalState,
+                            take v: Value,
+                        ) -> Result[Flow, EvalError] waits {
                             list.push(mut out, take v)
                             Ok(FlowNext)
                         },
@@ -891,7 +888,10 @@ pub fn eval_builtin(
                         o.entries[i].val,
                         env,
                         mut st,
-                        scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+                        scoped fn(
+                            mut st: EvalState,
+                            take v: Value,
+                        ) -> Result[Flow, EvalError] waits {
                             list.push(mut out, take v)
                             Ok(FlowNext)
                         },
@@ -921,7 +921,10 @@ pub fn eval_builtin(
                         xs[i],
                         env,
                         mut st,
-                        scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+                        scoped fn(
+                            mut st: EvalState,
+                            take v: Value,
+                        ) -> Result[Flow, EvalError] waits {
                             got = Some(take v)
                             Ok(FlowBreak("__internal_mv__"))
                         },
@@ -945,7 +948,10 @@ pub fn eval_builtin(
                         o.entries[i].val,
                         env,
                         mut st,
-                        scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+                        scoped fn(
+                            mut st: EvalState,
+                            take v: Value,
+                        ) -> Result[Flow, EvalError] waits {
                             got = Some(take v)
                             Ok(FlowBreak("__internal_mv__"))
                         },
@@ -1095,7 +1101,7 @@ pub fn eval_builtin(
             input,
             env,
             mut st,
-            scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+            scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits {
                 if let Error(take msg) = val_add_take(mut acc, take v) {
                     return Error(runtime_err(msg))
                 }
@@ -1134,7 +1140,7 @@ pub fn eval_builtin(
                 xs[i],
                 env,
                 mut st,
-                scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+                scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits {
                     if val_truthy(v) {
                         hit = true
                         Ok(FlowBreak("__internal_any__"))
@@ -1157,14 +1163,14 @@ pub fn eval_builtin(
             input,
             env,
             mut st,
-            scoped fn(mut st: EvalState, take item: Value) -> Result[Flow, EvalError] {
+            scoped fn(mut st: EvalState, take item: Value) -> Result[Flow, EvalError] waits {
                 let _ = eval_expr(
                     prog,
                     args[1],
                     item,
                     env,
                     mut st,
-                    scoped fn(mut st: EvalState, take cv: Value) -> Result[Flow, EvalError] {
+                    scoped fn(mut st: EvalState, take cv: Value) -> Result[Flow, EvalError] waits {
                         if val_truthy(cv) {
                             hit = true
                             Ok(FlowBreak("__internal_any__"))
@@ -1209,7 +1215,7 @@ pub fn eval_builtin(
                 xs[i],
                 env,
                 mut st,
-                scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+                scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits {
                     if !val_truthy(v) {
                         failed = true
                         Ok(FlowBreak("__internal_all__"))
@@ -1232,14 +1238,14 @@ pub fn eval_builtin(
             input,
             env,
             mut st,
-            scoped fn(mut st: EvalState, take item: Value) -> Result[Flow, EvalError] {
+            scoped fn(mut st: EvalState, take item: Value) -> Result[Flow, EvalError] waits {
                 let _ = eval_expr(
                     prog,
                     args[1],
                     item,
                     env,
                     mut st,
-                    scoped fn(mut st: EvalState, take cv: Value) -> Result[Flow, EvalError] {
+                    scoped fn(mut st: EvalState, take cv: Value) -> Result[Flow, EvalError] waits {
                         if !val_truthy(cv) {
                             failed = true
                             Ok(FlowBreak("__internal_all__"))
@@ -1791,7 +1797,7 @@ pub fn eval_builtin(
             input,
             env,
             mut st,
-            scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+            scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits {
                 emitted = true
                 let efl = emit(mut st, take v)?
                 if efl != FlowNext {
@@ -1821,7 +1827,7 @@ pub fn eval_builtin(
             input,
             env,
             mut st,
-            scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+            scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits {
                 last_v = Some(take v)
                 Ok(FlowNext)
             },
@@ -1863,7 +1869,7 @@ pub fn eval_builtin(
                 input,
                 env,
                 mut st,
-                scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+                scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits {
                     if count == utarget {
                         let efl = emit(mut st, take v)?
                         if efl != FlowNext {
@@ -1908,7 +1914,7 @@ pub fn eval_builtin(
                 input,
                 env,
                 mut st,
-                scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+                scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits {
                     let efl = emit(mut st, take v)?
                     if efl != FlowNext {
                         return Ok(efl)
@@ -1951,7 +1957,7 @@ pub fn eval_builtin(
                 input,
                 env,
                 mut st,
-                scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+                scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits {
                     if count < usk {
                         count += 1
                         Ok(FlowNext)
@@ -1974,7 +1980,7 @@ pub fn eval_builtin(
             input,
             env,
             mut st,
-            scoped fn(mut st: EvalState, take _v: Value) -> Result[Flow, EvalError] {
+            scoped fn(mut st: EvalState, take _v: Value) -> Result[Flow, EvalError] waits {
                 saw = true
                 Ok(FlowBreak("__internal_isempty__"))
             },
@@ -2222,7 +2228,7 @@ pub fn eval_builtin(
             input,
             env,
             mut st,
-            scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+            scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits {
                 if val_eq(input, v) {
                     found = true
                     Ok(FlowBreak("__internal_in__"))
@@ -2242,7 +2248,7 @@ pub fn eval_builtin(
             input,
             env,
             mut st,
-            scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] {
+            scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits {
                 for i in 0u64 .. list.len(hay) {
                     if val_eq(v, hay[i]) {
                         found = true

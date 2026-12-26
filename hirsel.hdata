@@ -8,6 +8,7 @@ pkg_v1.Package(
         ("main.hirsel", "main"),
         ("value.hirsel", "hjq"),
         ("json_io.hirsel", "hjq"),
+        ("input.hirsel", "hjq"),
         ("ast.hirsel", "hjq"),
         ("lexer.hirsel", "hjq"),
         ("parser.hirsel", "hjq"),

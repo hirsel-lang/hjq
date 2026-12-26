@@ -246,7 +246,9 @@ fn days_from_civil(y_in: i64, m: i64, d: i64) -> i64 noalloc {
     era * 146097 + doe - 719468
 }
 
-fn epoch_to_tm_parts(secs: f64) -> Result[(i64, i64, i64, i64, i64, f64, i64, i64), EvalError] {
+fn epoch_to_tm_parts(
+    secs: f64,
+) -> Result[(i64, i64, i64, i64, i64, f64, i64, i64), EvalError] waits {
     if !float.is_finite(secs)
         || float.lt(secs, -62167219200000.0)
         || float.gt(secs, 62167219200000.0) {
@@ -413,7 +415,7 @@ fn format_strftime(
     }
 }
 
-fn parse_iso8601_epoch(s: String) -> Result[f64, EvalError] {
+fn parse_iso8601_epoch(s: String) -> Result[f64, EvalError] waits {
     match std.time.parse_rfc3339(s) {
         Ok((ts, _)) => {
             let secs = std.time.unix_secs(ts)
@@ -440,8 +442,8 @@ fn eval_regex_sub(
     input_str: String,
     env: EnvRef,
     mut st: EvalState,
-    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
-) -> Result[Flow, EvalError] {
+    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits,
+) -> Result[Flow, EvalError] waits {
     let matches = regex_find_all(re, input_str)
     if list.len(matches) == 0 {
         return emit(mut st, Str(clone(input_str)))
@@ -472,8 +474,8 @@ fn eval_regex_sub_rec(
     acc: String,
     env: EnvRef,
     mut st: EvalState,
-    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
-) -> Result[Flow, EvalError] {
+    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits,
+) -> Result[Flow, EvalError] waits {
     if midx >= list.len(matches) {
         let mut out = string.from(acc)
         string.push(mut out, string.slice(input_str, last_byte, string.byte_len(input_str)))
@@ -527,8 +529,8 @@ pub fn eval_builtin_ext(
     input: Value,
     env: EnvRef,
     mut st: EvalState,
-    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError],
-) -> Result[Flow, EvalError] {
+    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits,
+) -> Result[Flow, EvalError] waits {
     let arity = list.len(args)
     if name == "tostring" && arity == 0 {
         return emit(mut st, Str(val_tostring(input)))
