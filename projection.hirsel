@@ -69,7 +69,7 @@ pub fn input_plan(prog: Program) -> InputPlan {
     if let ECall(name, args) = view prog.exprs[prog.root] {
         if name == "select"
             && list.len(args) == 1
-            && is_single_expr(prog, args[0])
+            && prog.single[args[0]]
             && needs_fields(prog, args[0], mut keys)
             && list.len(keys) > 0 {
             return KeepIf(args[0], take keys)

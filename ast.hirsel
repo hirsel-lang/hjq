@@ -108,6 +108,7 @@ pub type Expr =
 
 pub type Program {
     exprs: List[Expr],
+    single: List[bool],
     patterns: List[Pattern],
     root: u64,
 }

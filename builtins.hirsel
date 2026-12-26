@@ -495,17 +495,23 @@ fn compute_sort_keys(
     let mut offsets: List[u64] = list.with_capacity(n + 1)
     list.push(mut offsets, 0)
     for i in 0u64 .. n {
-        let _ = eval_expr(
-            prog,
-            key_expr,
-            xs[i],
-            env,
-            mut st,
-            scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits {
+        if prog.single[key_expr] {
+            if let Some(take v) = eval_single_opt(prog, key_expr, xs[i], env, mut st)? {
                 list.push(mut values, take v)
-                Ok(FlowNext)
-            },
-        )?
+            }
+        } else {
+            let _ = eval_expr(
+                prog,
+                key_expr,
+                xs[i],
+                env,
+                mut st,
+                scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits {
+                    list.push(mut values, take v)
+                    Ok(FlowNext)
+                },
+            )?
+        }
         list.push(mut offsets, list.len(values))
     }
     Ok(SortKeys(values: take values, offsets: take offsets))
@@ -528,6 +534,14 @@ pub fn eval_builtin(
         return emit(mut st, Bool(!val_truthy(input)))
     }
     if name == "select" && arity == 1 {
+        if prog.single[args[0]] {
+            if let Some(cv) = eval_single_opt(prog, args[0], input, env, mut st)? {
+                if val_truthy(cv) {
+                    return emit(mut st, val_clone(input))
+                }
+            }
+            return Ok(FlowNext)
+        }
         return eval_expr(
             prog,
             args[0],

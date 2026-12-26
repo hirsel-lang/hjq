@@ -963,3 +963,13 @@ fn decimal_order_and_binary_arithmetic() waits {
         ["[true,true,true,true,0.00]"],
     )
 }
+
+@test
+fn binary_stream_order_and_demand() waits {
+    expect_eq("[try ((1/0) + .a?) catch 1, try (.a? + (1/0)) catch 2]", "\"x\"", ["[2]"])
+    expect_eq("[first((1, error(\"later\")) + (2,3))]", "null", ["[3]"])
+    expect_eq("[try ((1,2) + (10,error(\"late\"))) catch .]", "null", ["[11,12,\"late\"]"])
+    expect_eq("[false and (1/0), true or (1/0)]", "null", ["[false,true]"])
+    expect_eq("group_by(.k? + 1)", "[0,1,{\"k\":2}]", ["[[0,1],[{\"k\":2}]]"])
+    check_input_pulls("input + (1,2), inputs", "10\n20\n30\n", false, false, "[11,22,30]")
+}

@@ -80,6 +80,26 @@ fn p_bump(mut p: Parser) -> Token {
     take t
 }
 
+fn single_results(exprs: List[Expr]) -> List[bool] {
+    let mut single: List[bool] = list.with_capacity(list.len(exprs))
+    for i in 0u64 .. list.len(exprs) {
+        let one = match view exprs[i] {
+            EIdentity
+                | ELitNull
+                | ELitBool(_)
+                | ELitNum(_, _)
+                | ELitStr(_)
+                | EVar(_)
+                | ELoc(_) => true,
+            ENeg(a) | EField(a, _, _) => single[a],
+            EBin(op, a, b) => op != OpAlt && single[a] && single[b],
+            _ => false,
+        }
+        list.push(mut single, one)
+    }
+    take single
+}
+
 fn p_add(mut p: Parser, take e: Expr) -> u64 {
     let id = list.len(p.exprs)
     list.push(mut p.exprs, take e)
@@ -1502,7 +1522,8 @@ pub fn parse_filter_with_vars(
         ))
     }
     let Parser(exprs: take exprs, patterns: take patterns, ..) = take p
-    let prog = Program(exprs: take exprs, patterns: take patterns, root: root)
+    let single = single_results(exprs)
+    let prog = Program(exprs: take exprs, single: take single, patterns: take patterns, root: root)
     let mut scope: List[(String, u64)] = list.new()
     let mut vars: List[String] = list.with_capacity(list.len(external_vars))
     for i in 0u64 .. list.len(external_vars) {

@@ -312,6 +312,17 @@ fn eval_single_opt(
         ELitBool(b) => return Ok(Some(Bool(b))),
         ELitNum(n, text) => return Ok(Some(Num(n, clone(text)))),
         ELitStr(s) => return Ok(Some(Str(clone(s)))),
+        EBin(op, lhs, rhs) => {
+            if prog.single[expr_id] && op != OpAnd && op != OpOr {
+                let Some(b) = eval_single_opt(prog, rhs, input, env, mut st)? else {
+                    return Ok(None)
+                }
+                let Some(a) = eval_single_opt(prog, lhs, input, env, mut st)? else {
+                    return Ok(None)
+                }
+                return Ok(Some(eval_binop_values(op, a, b)?))
+            }
+        },
         EField(base, key, opt) => {
             if let EIdentity = view prog.exprs[base] {
                 return match val_index_field(input, key) {
@@ -465,7 +476,7 @@ fn eval_obj_pairs_rec(
     let pair = view pairs[idx]
     match view pair.key {
         KeyLit(kname) => {
-            if is_single_expr(prog, pair.val) {
+            if prog.single[pair.val] {
                 let Some(take v) = eval_single_opt(prog, pair.val, input, env, mut st)? else {
                     return Ok(FlowNext)
                 }
@@ -1585,25 +1596,6 @@ fn eval_assign(
     eval_assign_owned(prog, op, lhs, rhs, val_clone(input), env, mut st, emit)
 }
 
-fn is_single_expr(prog: Program, expr_id: u64) -> bool {
-    match view prog.exprs[expr_id] {
-        EIdentity => true,
-        ELitNull => true,
-        ELitBool(_) => true,
-        ELitNum(_, _) => true,
-        ELitStr(_) => true,
-        EVar(_) => true,
-        ELoc(_) => true,
-        ENeg(a) => is_single_expr(prog, a),
-        EField(a, _, _) => is_single_expr(prog, a),
-        EBin(op, a, b) => match op {
-            OpAlt => false,
-            _ => is_single_expr(prog, a) && is_single_expr(prog, b),
-        },
-        _ => false,
-    }
-}
-
 fn can_own_input(prog: Program, expr_id: u64) -> bool {
     match view prog.exprs[expr_id] {
         EIdentity => true,
@@ -1899,7 +1891,7 @@ fn eval_expr_step(
             if let Some(take result) = pipeline_summary(prog, lhs, rhs, input, env, mut st)? {
                 return Ok(StepDone(emit(mut st, take result)?))
             }
-            if is_single_expr(prog, lhs) {
+            if prog.single[lhs] {
                 match eval_single_opt(prog, lhs, input, env, mut st)? {
                     Some(take mid) => return Ok(StepJump(rhs, env, Some(take mid))),
                     None => return Ok(StepDone(FlowNext)),
@@ -2017,28 +2009,36 @@ fn eval_expr_step(
                 }
             },
             _ => {
-                // jq evaluates RHS outer, LHS inner (matching jq's stack evaluation order)
-                if is_single_expr(prog, rhs) && is_single_expr(prog, lhs) {
-                    let right = eval_single_opt(prog, rhs, input, env, mut st)?
-                    let left = eval_single_opt(prog, lhs, input, env, mut st)?
-                    if let (Some(a), Some(b)) = (view left, view right) {
-                        let out = eval_binop_values(op, a, b)?
-                        return Ok(StepDone(emit(mut st, take out)?))
+                if prog.single[expr_id] {
+                    let Some(take v) = eval_single_opt(prog, expr_id, input, env, mut st)? else {
+                        return Ok(StepDone(FlowNext))
                     }
-                    return Ok(StepDone(FlowNext))
+                    return Ok(StepDone(emit(mut st, take v)?))
                 }
-                let rvals = eval_collect(prog, rhs, input, env, mut st)?
-                let lvals = eval_collect(prog, lhs, input, env, mut st)?
-                for ri in 0u64 .. list.len(rvals) {
-                    for li in 0u64 .. list.len(lvals) {
-                        let out = eval_binop_values(op, lvals[li], rvals[ri])?
-                        let fl = emit(mut st, take out)?
-                        if fl != FlowNext {
-                            return Ok(StepDone(take fl))
-                        }
-                    }
-                }
-                Ok(StepDone(FlowNext))
+                let fl = eval_expr(
+                    prog,
+                    rhs,
+                    input,
+                    env,
+                    mut st,
+                    scoped fn(mut st: EvalState, take b: Value) -> Result[Flow, EvalError] waits {
+                        eval_expr(
+                            prog,
+                            lhs,
+                            input,
+                            env,
+                            mut st,
+                            scoped fn(
+                                mut st: EvalState,
+                                take a: Value,
+                            ) -> Result[Flow, EvalError] waits {
+                                let v = eval_binop_values(op, a, b)?
+                                emit(mut st, take v)
+                            },
+                        )
+                    },
+                )?
+                Ok(StepDone(take fl))
             },
         },
         ENeg(inner) => {
@@ -2314,7 +2314,7 @@ fn eval_expr_step(
             Ok(StepDone(take fl))
         },
         EIf(cond, then_br, elifs, else_br) => {
-            if is_single_expr(prog, cond) {
+            if prog.single[cond] {
                 let cv = match eval_single_opt(prog, cond, input, env, mut st)? {
                     Some(take v) => take v,
                     None => return Ok(StepDone(FlowNext)),
@@ -2325,7 +2325,7 @@ fn eval_expr_step(
                 let mut ei = 0u64
                 let en = list.len(elifs)
                 while ei < en {
-                    if !is_single_expr(prog, elifs[ei].cond) {
+                    if !prog.single[elifs[ei].cond] {
                         let fl = eval_if_chain(
                             prog,
                             elifs[ei].cond,
