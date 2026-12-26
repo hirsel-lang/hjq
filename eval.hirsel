@@ -309,6 +309,443 @@ fn variable(st: EvalState, env: EnvRef, name: String) -> Result[Value, EvalError
     }
 }
 
+fn is_static_access(prog: Program, expr_id: u64) -> bool {
+    let mut cur = expr_id
+    loop {
+        match view prog.exprs[cur] {
+            EIdentity => return true,
+            EField(base, _, _) => {
+                cur = base
+            },
+            EIndex(base, idx_e, _) => match view prog.exprs[idx_e] {
+                ELitNum(_, _) => {
+                    cur = base
+                },
+                _ => return false,
+            },
+            _ => return false,
+        }
+    }
+}
+
+fn with_static_access(
+    prog: Program,
+    expr_id: u64,
+    input: Value,
+    cb: scoped fn(v: Value) -> Result[Option[Value], EvalError],
+) -> Result[Option[Value], EvalError] {
+    match view prog.exprs[expr_id] {
+        EIdentity => cb(input),
+        EField(base, key, opt) => {
+            if let EIdentity = view prog.exprs[base] {
+                return match input {
+                    Null => cb(Null),
+                    Obj(o) => match obj_find(o, key) {
+                        Some(idx) => cb(o.entries[idx].val),
+                        None => cb(Null),
+                    },
+                    _ => {
+                        if opt {
+                            Ok(None)
+                        } else {
+                            Error(runtime_err(
+                                "Cannot index \(val_type_name(input)) with string (\(val_preview(Str(clone(key)))))",
+                            ))
+                        }
+                    },
+                }
+            }
+            with_static_access(
+                prog,
+                base,
+                input,
+                scoped fn(bv: Value) -> Result[Option[Value], EvalError] {
+                    match bv {
+                        Null => cb(Null),
+                        Obj(o) => match obj_find(o, key) {
+                            Some(idx) => cb(o.entries[idx].val),
+                            None => cb(Null),
+                        },
+                        _ => {
+                            if opt {
+                                Ok(None)
+                            } else {
+                                Error(runtime_err(
+                                    "Cannot index \(val_type_name(bv)) with string (\(val_preview(Str(clone(key)))))",
+                                ))
+                            }
+                        },
+                    }
+                },
+            )
+        },
+        EIndex(base, idx_e, opt) => {
+            let ELitNum(x, text) = view prog.exprs[idx_e] else {
+                return Ok(None)
+            }
+            if let EIdentity = view prog.exprs[base] {
+                return match input {
+                    Null => cb(Null),
+                    Arr(xs) => {
+                        if float.is_nan(x) || !float.is_finite(x) {
+                            cb(Null)
+                        } else {
+                            let n: i64 = int.narrow(list.len(xs))
+                            let mut i = match f64_to_i64(float.floor(x)) {
+                                Ok(v) => v,
+                                Error(_) => return cb(Null),
+                            }
+                            if i < 0 {
+                                i = n + i
+                            }
+                            if i < 0 || i >= n {
+                                cb(Null)
+                            } else {
+                                let ui: u64 = int.narrow(i)
+                                cb(xs[ui])
+                            }
+                        }
+                    },
+                    _ => {
+                        if opt {
+                            Ok(None)
+                        } else {
+                            Error(runtime_err(
+                                "Cannot index \(val_type_name(input)) with number (\(val_preview(Num(x, clone(text)))))",
+                            ))
+                        }
+                    },
+                }
+            }
+            with_static_access(
+                prog,
+                base,
+                input,
+                scoped fn(bv: Value) -> Result[Option[Value], EvalError] {
+                    match bv {
+                        Null => cb(Null),
+                        Arr(xs) => {
+                            if float.is_nan(x) || !float.is_finite(x) {
+                                cb(Null)
+                            } else {
+                                let n: i64 = int.narrow(list.len(xs))
+                                let mut i = match f64_to_i64(float.floor(x)) {
+                                    Ok(v) => v,
+                                    Error(_) => return cb(Null),
+                                }
+                                if i < 0 {
+                                    i = n + i
+                                }
+                                if i < 0 || i >= n {
+                                    cb(Null)
+                                } else {
+                                    let ui: u64 = int.narrow(i)
+                                    cb(xs[ui])
+                                }
+                            }
+                        },
+                        _ => {
+                            if opt {
+                                Ok(None)
+                            } else {
+                                Error(runtime_err(
+                                    "Cannot index \(val_type_name(bv)) with number (\(val_preview(Num(x, clone(text)))))",
+                                ))
+                            }
+                        },
+                    }
+                },
+            )
+        },
+        _ => Ok(None),
+    }
+}
+
+fn eval_static_access_opt(
+    prog: Program,
+    expr_id: u64,
+    input: Value,
+) -> Result[Option[Value], EvalError] {
+    with_static_access(
+        prog,
+        expr_id,
+        input,
+        scoped fn(v: Value) -> Result[Option[Value], EvalError] {
+            Ok(Some(val_clone(v)))
+        },
+    )
+}
+
+fn is_direct_access(prog: Program, expr_id: u64) -> bool {
+    let mut cur = expr_id
+    loop {
+        match view prog.exprs[cur] {
+            EIdentity => return true,
+            EField(base, _, _) => {
+                cur = base
+            },
+            EIndex(base, idx_e, _) => {
+                if !prog.single[idx_e] {
+                    return false
+                }
+                cur = base
+            },
+            _ => return false,
+        }
+    }
+}
+
+fn with_index_borrow(
+    bv: Value,
+    idx_v: Value,
+    opt: bool,
+    mut st: EvalState,
+    cb: scoped fn(mut st: EvalState, v: Value) -> Result[Flow, EvalError] waits,
+) -> Result[Flow, EvalError] waits {
+    match view bv {
+        Null => match view idx_v {
+            Str(_) | Num(_, _) => return cb(mut st, Null),
+            _ => {},
+        },
+        Obj(o) => {
+            if let Str(k) = view idx_v {
+                return match obj_find(o, k) {
+                    Some(idx) => cb(mut st, o.entries[idx].val),
+                    None => cb(mut st, Null),
+                }
+            }
+        },
+        Arr(xs) => {
+            if let Num(x, _) = view idx_v {
+                if float.is_nan(x) || !float.is_finite(x) {
+                    return cb(mut st, Null)
+                }
+                let n: i64 = int.narrow(list.len(xs))
+                let mut i = match f64_to_i64(float.floor(x)) {
+                    Ok(v) => v,
+                    Error(_) => return cb(mut st, Null),
+                }
+                if i < 0 {
+                    i = n + i
+                }
+                if i < 0 || i >= n {
+                    return cb(mut st, Null)
+                }
+                let ui: u64 = int.narrow(i)
+                return cb(mut st, xs[ui])
+            }
+        },
+        _ => {},
+    }
+    match val_index_dynamic(bv, idx_v) {
+        Ok(take fv) => cb(mut st, fv),
+        Error(take e) => {
+            if opt {
+                Ok(FlowNext)
+            } else {
+                Error(take e)
+            }
+        },
+    }
+}
+
+fn with_direct_access(
+    prog: Program,
+    expr_id: u64,
+    input: Value,
+    env: EnvRef,
+    mut st: EvalState,
+    cb: scoped fn(mut st: EvalState, v: Value) -> Result[Flow, EvalError] waits,
+) -> Result[Flow, EvalError] waits {
+    match view prog.exprs[expr_id] {
+        EIdentity => cb(mut st, input),
+        EField(base, key, opt) => {
+            if let EIdentity = view prog.exprs[base] {
+                return match input {
+                    Null => cb(mut st, Null),
+                    Obj(o) => match obj_find(o, key) {
+                        Some(idx) => cb(mut st, o.entries[idx].val),
+                        None => cb(mut st, Null),
+                    },
+                    _ => {
+                        if opt {
+                            Ok(FlowNext)
+                        } else {
+                            Error(runtime_err(
+                                "Cannot index \(val_type_name(input)) with string (\(val_preview(Str(clone(key)))))",
+                            ))
+                        }
+                    },
+                }
+            }
+            with_direct_access(
+                prog,
+                base,
+                input,
+                env,
+                mut st,
+                scoped fn(mut st: EvalState, bv: Value) -> Result[Flow, EvalError] waits {
+                    match bv {
+                        Null => cb(mut st, Null),
+                        Obj(o) => match obj_find(o, key) {
+                            Some(idx) => cb(mut st, o.entries[idx].val),
+                            None => cb(mut st, Null),
+                        },
+                        _ => {
+                            if opt {
+                                Ok(FlowNext)
+                            } else {
+                                Error(runtime_err(
+                                    "Cannot index \(val_type_name(bv)) with string (\(val_preview(Str(clone(key)))))",
+                                ))
+                            }
+                        },
+                    }
+                },
+            )
+        },
+        EIndex(base, idx_e, opt) => match view prog.exprs[idx_e] {
+            ELitNum(x, text) => {
+                if let EIdentity = view prog.exprs[base] {
+                    return match input {
+                        Null => cb(mut st, Null),
+                        Arr(xs) => {
+                            if float.is_nan(x) || !float.is_finite(x) {
+                                cb(mut st, Null)
+                            } else {
+                                let n: i64 = int.narrow(list.len(xs))
+                                let mut i = match f64_to_i64(float.floor(x)) {
+                                    Ok(v) => v,
+                                    Error(_) => return cb(mut st, Null),
+                                }
+                                if i < 0 {
+                                    i = n + i
+                                }
+                                if i < 0 || i >= n {
+                                    cb(mut st, Null)
+                                } else {
+                                    let ui: u64 = int.narrow(i)
+                                    cb(mut st, xs[ui])
+                                }
+                            }
+                        },
+                        _ => {
+                            if opt {
+                                Ok(FlowNext)
+                            } else {
+                                Error(runtime_err(
+                                    "Cannot index \(val_type_name(input)) with number (\(val_preview(Num(x, clone(text)))))",
+                                ))
+                            }
+                        },
+                    }
+                }
+                with_direct_access(
+                    prog,
+                    base,
+                    input,
+                    env,
+                    mut st,
+                    scoped fn(mut st: EvalState, bv: Value) -> Result[Flow, EvalError] waits {
+                        match bv {
+                            Null => cb(mut st, Null),
+                            Arr(xs) => {
+                                if float.is_nan(x) || !float.is_finite(x) {
+                                    cb(mut st, Null)
+                                } else {
+                                    let n: i64 = int.narrow(list.len(xs))
+                                    let mut i = match f64_to_i64(float.floor(x)) {
+                                        Ok(v) => v,
+                                        Error(_) => return cb(mut st, Null),
+                                    }
+                                    if i < 0 {
+                                        i = n + i
+                                    }
+                                    if i < 0 || i >= n {
+                                        cb(mut st, Null)
+                                    } else {
+                                        let ui: u64 = int.narrow(i)
+                                        cb(mut st, xs[ui])
+                                    }
+                                }
+                            },
+                            _ => {
+                                if opt {
+                                    Ok(FlowNext)
+                                } else {
+                                    Error(runtime_err(
+                                        "Cannot index \(val_type_name(bv)) with number (\(val_preview(Num(x, clone(text)))))",
+                                    ))
+                                }
+                            },
+                        }
+                    },
+                )
+            },
+            ELitStr(k) => {
+                if let EIdentity = view prog.exprs[base] {
+                    return match input {
+                        Null => cb(mut st, Null),
+                        Obj(o) => match obj_find(o, k) {
+                            Some(idx) => cb(mut st, o.entries[idx].val),
+                            None => cb(mut st, Null),
+                        },
+                        _ => with_index_borrow(input, Str(clone(k)), opt, mut st, cb),
+                    }
+                }
+                with_direct_access(
+                    prog,
+                    base,
+                    input,
+                    env,
+                    mut st,
+                    scoped fn(mut st: EvalState, bv: Value) -> Result[Flow, EvalError] waits {
+                        match bv {
+                            Null => cb(mut st, Null),
+                            Obj(o) => match obj_find(o, k) {
+                                Some(idx) => cb(mut st, o.entries[idx].val),
+                                None => cb(mut st, Null),
+                            },
+                            _ => with_index_borrow(bv, Str(clone(k)), opt, mut st, cb),
+                        }
+                    },
+                )
+            },
+            _ => {
+                let Some(take iv) = eval_single_opt(prog, idx_e, input, env, mut st)? else {
+                    if let EIdentity = view prog.exprs[base] {
+                        return Ok(FlowNext)
+                    }
+                    return with_direct_access(
+                        prog,
+                        base,
+                        input,
+                        env,
+                        mut st,
+                        scoped fn(mut _st: EvalState, _v: Value) -> Result[Flow, EvalError] waits {
+                            Ok(FlowNext)
+                        },
+                    )
+                }
+                if let EIdentity = view prog.exprs[base] {
+                    return with_index_borrow(input, iv, opt, mut st, cb)
+                }
+                with_direct_access(
+                    prog,
+                    base,
+                    input,
+                    env,
+                    mut st,
+                    scoped fn(mut st: EvalState, bv: Value) -> Result[Flow, EvalError] waits {
+                        with_index_borrow(bv, iv, opt, mut st, cb)
+                    },
+                )
+            },
+        },
+        _ => Ok(FlowNext),
+    }
+}
+
 fn eval_single_opt(
     prog: Program,
     expr_id: u64,
@@ -344,6 +781,44 @@ fn eval_single_opt(
                         Error(take e)
                     },
                 }
+            }
+            if is_static_access(prog, base) {
+                return eval_static_access_opt(prog, expr_id, input)
+            }
+            if is_direct_access(prog, base) {
+                let mut found: Option[Value] = None
+                let _ = with_direct_access(
+                    prog,
+                    expr_id,
+                    input,
+                    env,
+                    mut st,
+                    scoped fn(mut _st: EvalState, v: Value) -> Result[Flow, EvalError] waits {
+                        found = Some(val_clone(v))
+                        Ok(FlowNext)
+                    },
+                )?
+                return Ok(take found)
+            }
+        },
+        EIndex(base, idx_e, _) => {
+            if is_static_access(prog, expr_id) {
+                return eval_static_access_opt(prog, expr_id, input)
+            }
+            if prog.single[idx_e] && is_direct_access(prog, base) {
+                let mut found: Option[Value] = None
+                let _ = with_direct_access(
+                    prog,
+                    expr_id,
+                    input,
+                    env,
+                    mut st,
+                    scoped fn(mut _st: EvalState, v: Value) -> Result[Flow, EvalError] waits {
+                        found = Some(val_clone(v))
+                        Ok(FlowNext)
+                    },
+                )?
+                return Ok(take found)
             }
         },
         _ => {},
@@ -753,6 +1228,326 @@ fn call_user_func_args(
     }
 }
 
+fn push_recurse_paths_direct(v: Value, mut path: List[Value], mut out: List[List[Value]]) {
+    let saved = list.len(path)
+    list.push(mut out, val_clone_list(path))
+    match v {
+        Arr(xs) => {
+            for i in 0u64 .. list.len(xs) {
+                list.push(mut path, number(float.from_int(i)))
+                push_recurse_paths_direct(xs[i], mut path, mut out)
+                list.truncate(mut path, saved)
+            }
+        },
+        Obj(o) => {
+            for i in 0u64 .. list.len(o.entries) {
+                list.push(mut path, Str(clone(o.entries[i].key)))
+                push_recurse_paths_direct(o.entries[i].val, mut path, mut out)
+                list.truncate(mut path, saved)
+            }
+        },
+        _ => {},
+    }
+}
+
+fn walk_seg_chain_into(
+    prog: Program,
+    segs: List[u64],
+    idx: u64,
+    cur: Value,
+    take path: List[Value],
+    mut out: List[List[Value]],
+) -> Result[(), EvalError] {
+    let n = list.len(segs)
+    if idx >= n {
+        list.push(mut out, take path)
+        return Ok(())
+    }
+    let need_next = idx + 1 < n
+    match view prog.exprs[segs[idx]] {
+        EField(_, key, opt) => match cur {
+            Obj(o) => {
+                let mut p = take path
+                list.push(mut p, Str(clone(key)))
+                if !need_next {
+                    list.push(mut out, take p)
+                    Ok(())
+                } else {
+                    match obj_find(o, key) {
+                        Some(
+                            pos,
+                        ) => walk_seg_chain_into(
+                            prog,
+                            segs,
+                            idx + 1,
+                            o.entries[pos].val,
+                            take p,
+                            mut out,
+                        ),
+                        None => walk_seg_chain_into(prog, segs, idx + 1, Null, take p, mut out),
+                    }
+                }
+            },
+            Null => {
+                let mut p = take path
+                list.push(mut p, Str(clone(key)))
+                if !need_next {
+                    list.push(mut out, take p)
+                    Ok(())
+                } else {
+                    walk_seg_chain_into(prog, segs, idx + 1, Null, take p, mut out)
+                }
+            },
+            _ => {
+                if opt {
+                    Ok(())
+                } else {
+                    Error(runtime_err(
+                        "Cannot index \(val_type_name(cur)) with string (\(val_preview(Str(clone(key)))))",
+                    ))
+                }
+            },
+        },
+        EIndex(_, idx_e, opt) => match view prog.exprs[idx_e] {
+            ELitNum(x, _) => match cur {
+                Null => {
+                    let mut p = take path
+                    list.push(mut p, number(x))
+                    if !need_next {
+                        list.push(mut out, take p)
+                        Ok(())
+                    } else {
+                        walk_seg_chain_into(prog, segs, idx + 1, Null, take p, mut out)
+                    }
+                },
+                Arr(xs) => {
+                    let mut p = take path
+                    if float.is_nan(x) || !float.is_finite(x) {
+                        list.push(mut p, number(x))
+                        if !need_next {
+                            list.push(mut out, take p)
+                            return Ok(())
+                        }
+                        return walk_seg_chain_into(prog, segs, idx + 1, Null, take p, mut out)
+                    }
+                    let len: i64 = int.narrow(list.len(xs))
+                    let raw_i = match f64_to_i64(float.floor(x)) {
+                        Ok(v) => v,
+                        Error(_) => 0i64,
+                    }
+                    let eff = if raw_i < 0 {
+                        len + raw_i
+                    } else {
+                        raw_i
+                    }
+                    list.push(mut p, number(float.from_int(eff)))
+                    if !need_next {
+                        list.push(mut out, take p)
+                        Ok(())
+                    } else if eff >= 0 && eff < len {
+                        let ui: u64 = int.narrow(eff)
+                        walk_seg_chain_into(prog, segs, idx + 1, xs[ui], take p, mut out)
+                    } else if eff < 0 {
+                        let eff2 = len + eff
+                        if eff2 >= 0 && eff2 < len {
+                            let ui: u64 = int.narrow(eff2)
+                            walk_seg_chain_into(prog, segs, idx + 1, xs[ui], take p, mut out)
+                        } else {
+                            walk_seg_chain_into(prog, segs, idx + 1, Null, take p, mut out)
+                        }
+                    } else {
+                        walk_seg_chain_into(prog, segs, idx + 1, Null, take p, mut out)
+                    }
+                },
+                _ => {
+                    if opt {
+                        Ok(())
+                    } else {
+                        Error(runtime_err("Cannot index \(val_type_name(cur)) with number"))
+                    }
+                },
+            },
+            ELitStr(k) => match cur {
+                Obj(o) => {
+                    let mut p = take path
+                    list.push(mut p, Str(clone(k)))
+                    if !need_next {
+                        list.push(mut out, take p)
+                        Ok(())
+                    } else {
+                        match obj_find(o, k) {
+                            Some(
+                                pos,
+                            ) => walk_seg_chain_into(
+                                prog,
+                                segs,
+                                idx + 1,
+                                o.entries[pos].val,
+                                take p,
+                                mut out,
+                            ),
+                            None => walk_seg_chain_into(prog, segs, idx + 1, Null, take p, mut out),
+                        }
+                    }
+                },
+                Null => {
+                    let mut p = take path
+                    list.push(mut p, Str(clone(k)))
+                    if !need_next {
+                        list.push(mut out, take p)
+                        Ok(())
+                    } else {
+                        walk_seg_chain_into(prog, segs, idx + 1, Null, take p, mut out)
+                    }
+                },
+                _ => {
+                    if opt {
+                        Ok(())
+                    } else {
+                        Error(runtime_err("Cannot index \(val_type_name(cur)) with string"))
+                    }
+                },
+            },
+            _ => Ok(()),
+        },
+        _ => Ok(()),
+    }
+}
+
+fn eval_static_single_path(
+    prog: Program,
+    expr_id: u64,
+    cur: Value,
+    mut path: List[Value],
+    need_val: bool,
+    cb: scoped fn(val: Value, mut path: List[Value]) -> Result[(), EvalError],
+) -> Result[(), EvalError] {
+    match view prog.exprs[expr_id] {
+        EIdentity => cb(cur, mut path),
+        EField(base, key, opt) => {
+            if let EIdentity = view prog.exprs[base] {
+                return match cur {
+                    Obj(o) => {
+                        list.push(mut path, Str(clone(key)))
+                        if !need_val {
+                            cb(Null, mut path)
+                        } else {
+                            match obj_find(o, key) {
+                                Some(pos) => cb(o.entries[pos].val, mut path),
+                                None => cb(Null, mut path),
+                            }
+                        }
+                    },
+                    Null => {
+                        list.push(mut path, Str(clone(key)))
+                        cb(Null, mut path)
+                    },
+                    _ => {
+                        if opt {
+                            Ok(())
+                        } else {
+                            Error(runtime_err(
+                                "Cannot index \(val_type_name(cur)) with string (\(val_preview(Str(clone(key)))))",
+                            ))
+                        }
+                    },
+                }
+            }
+            eval_static_single_path(
+                prog,
+                base,
+                cur,
+                mut path,
+                true,
+                scoped fn(bval: Value, mut path: List[Value]) -> Result[(), EvalError] {
+                    match bval {
+                        Obj(o) => {
+                            list.push(mut path, Str(clone(key)))
+                            if !need_val {
+                                cb(Null, mut path)
+                            } else {
+                                match obj_find(o, key) {
+                                    Some(pos) => cb(o.entries[pos].val, mut path),
+                                    None => cb(Null, mut path),
+                                }
+                            }
+                        },
+                        Null => {
+                            list.push(mut path, Str(clone(key)))
+                            cb(Null, mut path)
+                        },
+                        _ => {
+                            if opt {
+                                Ok(())
+                            } else {
+                                Error(runtime_err(
+                                    "Cannot index \(val_type_name(bval)) with string (\(val_preview(Str(clone(key)))))",
+                                ))
+                            }
+                        },
+                    }
+                },
+            )
+        },
+        _ => Ok(()),
+    }
+}
+
+fn static_field_chain_depth(prog: Program, expr_id: u64) -> Option[u64] {
+    let mut cur = expr_id
+    let mut depth = 0u64
+    loop {
+        match view prog.exprs[cur] {
+            EIdentity => return Some(depth),
+            EField(base, _, _) => {
+                depth += 1
+                cur = base
+            },
+            _ => return None,
+        }
+    }
+}
+
+fn single_path_depth(prog: Program, expr_id: u64) -> Option[u64] {
+    let mut cur = expr_id
+    let mut depth = 0u64
+    loop {
+        match view prog.exprs[cur] {
+            EIdentity => return Some(depth),
+            EField(base, _, _) => {
+                depth += 1
+                cur = base
+            },
+            EIndex(base, idx_e, _) => {
+                if !prog.single[idx_e] {
+                    return None
+                }
+                depth += 1
+                cur = base
+            },
+            _ => return None,
+        }
+    }
+}
+
+fn truncate_path(mut path: List[Value], saved: u64) {
+    if list.len(path) > saved {
+        list.truncate(mut path, saved)
+    }
+}
+
+fn clone_path_tail(path: List[Value], start: u64) -> List[Value] {
+    let n = list.len(path)
+    if start >= n {
+        return list.new()
+    }
+    let mut out: List[Value] = list.with_capacity(n - start)
+    for i in start .. n {
+        list.push(mut out, val_clone(path[i]))
+    }
+    take out
+}
+
 pub fn eval_paths_collect(
     prog: Program,
     expr_id: u64,
@@ -760,31 +1555,220 @@ pub fn eval_paths_collect(
     env: EnvRef,
     mut st: EvalState,
 ) -> Result[List[List[Value]], EvalError] waits {
-    let mut out: List[List[Value]] = list.new()
-    let prefix: List[Value] = list.new()
-    eval_paths_into(prog, expr_id, input, prefix, env, mut st, mut out)?
-    Ok(take out)
-}
-
-fn push_recurse_paths(v: Value, prefix: List[Value], mut out: List[List[Value]]) {
-    list.push(mut out, val_clone_list(prefix))
-    match v {
-        Arr(xs) => {
-            for i in 0u64 .. list.len(xs) {
-                let mut child = val_clone_list(prefix)
-                list.push(mut child, number(float.from_int(i)))
-                push_recurse_paths(xs[i], child, mut out)
-            }
+    match view prog.exprs[expr_id] {
+        EIdentity => {
+            let mut out: List[List[Value]] = list.with_capacity(1)
+            list.push(mut out, list.new())
+            return Ok(take out)
         },
-        Obj(o) => {
-            for i in 0u64 .. list.len(o.entries) {
-                let mut child = val_clone_list(prefix)
-                list.push(mut child, Str(clone(o.entries[i].key)))
-                push_recurse_paths(o.entries[i].val, child, mut out)
+        ERecurse => {
+            let mut out: List[List[Value]] = list.new()
+            let mut path: List[Value] = list.new()
+            push_recurse_paths_direct(input, mut path, mut out)
+            return Ok(take out)
+        },
+        EField(base, key, opt) => {
+            if let EIdentity = view prog.exprs[base] {
+                return match view input {
+                    Obj(_) | Null => {
+                        let mut segs: List[Value] = list.with_capacity(1)
+                        list.push(mut segs, Str(clone(key)))
+                        let mut out: List[List[Value]] = list.with_capacity(1)
+                        list.push(mut out, take segs)
+                        Ok(take out)
+                    },
+                    _ => {
+                        if opt {
+                            Ok(list.new())
+                        } else {
+                            Error(runtime_err(
+                                "Cannot index \(val_type_name(input)) with string (\(val_preview(Str(clone(key)))))",
+                            ))
+                        }
+                    },
+                }
+            }
+            if let Some(depth) = static_field_chain_depth(prog, expr_id) {
+                let mut out: List[List[Value]] = list.with_capacity(1)
+                let mut path: List[Value] = list.with_capacity(depth)
+                eval_static_single_path(
+                    prog,
+                    expr_id,
+                    input,
+                    mut path,
+                    false,
+                    scoped fn(_v: Value, mut path: List[Value]) -> Result[(), EvalError] {
+                        let moved = replace(mut path, list.new())
+                        list.push(mut out, take moved)
+                        Ok(())
+                    },
+                )?
+                return Ok(take out)
             }
         },
         _ => {},
     }
+    let mut segs_rev: List[u64] = list.new()
+    let mut root_id = expr_id
+    loop {
+        match view prog.exprs[root_id] {
+            EField(base, _, _) => {
+                list.push(mut segs_rev, root_id)
+                root_id = base
+            },
+            EIndex(base, idx_e, _) => match view prog.exprs[idx_e] {
+                ELitNum(_, _) | ELitStr(_) => {
+                    list.push(mut segs_rev, root_id)
+                    root_id = base
+                },
+                _ => break,
+            },
+            _ => break,
+        }
+    }
+    let seg_n = list.len(segs_rev)
+    if seg_n > 0 {
+        let mut segs: List[u64] = list.with_capacity(seg_n)
+        for i in 0u64 .. seg_n {
+            list.push(mut segs, segs_rev[seg_n - 1 - i])
+        }
+        match view prog.exprs[root_id] {
+            EIdentity => {
+                let mut out: List[List[Value]] = list.with_capacity(1)
+                let path: List[Value] = list.with_capacity(seg_n)
+                walk_seg_chain_into(prog, segs, 0, input, take path, mut out)?
+                return Ok(take out)
+            },
+            EIter(iter_base, iter_opt) => {
+                if let EIdentity = view prog.exprs[iter_base] {
+                    return match view input {
+                        Arr(xs) => {
+                            let n = list.len(xs)
+                            let mut out: List[List[Value]] = list.with_capacity(n)
+                            for j in 0u64 .. n {
+                                let mut p: List[Value] = list.with_capacity(1 + seg_n)
+                                list.push(mut p, number(float.from_int(j)))
+                                walk_seg_chain_into(prog, segs, 0, xs[j], take p, mut out)?
+                            }
+                            Ok(take out)
+                        },
+                        Obj(o) => {
+                            let n = list.len(o.entries)
+                            let mut out: List[List[Value]] = list.with_capacity(n)
+                            for j in 0u64 .. n {
+                                let mut p: List[Value] = list.with_capacity(1 + seg_n)
+                                list.push(mut p, Str(clone(o.entries[j].key)))
+                                walk_seg_chain_into(
+                                    prog,
+                                    segs,
+                                    0,
+                                    o.entries[j].val,
+                                    take p,
+                                    mut out,
+                                )?
+                            }
+                            Ok(take out)
+                        },
+                        _ => {
+                            if iter_opt {
+                                Ok(list.new())
+                            } else {
+                                Error(runtime_err(
+                                    "Cannot iterate over \(val_type_name(input)) (\(val_preview(input)))",
+                                ))
+                            }
+                        },
+                    }
+                }
+            },
+            _ => {},
+        }
+    }
+    if let Some(depth) = single_path_depth(prog, expr_id) {
+        if depth == 0 {
+            let mut out: List[List[Value]] = list.with_capacity(1)
+            list.push(mut out, list.new())
+            return Ok(take out)
+        }
+        let mut out: List[List[Value]] = list.with_capacity(1)
+        let mut path: List[Value] = list.with_capacity(depth)
+        eval_paths_walk(
+            prog,
+            expr_id,
+            input,
+            mut path,
+            env,
+            mut st,
+            false,
+            scoped fn(
+                _val: Value,
+                _deferred_from: Option[u64],
+                mut path: List[Value],
+                mut _st: EvalState,
+            ) -> Result[(), EvalError] waits {
+                let moved = replace(mut path, list.new())
+                list.push(mut out, take moved)
+                Ok(())
+            },
+        )?
+        return Ok(take out)
+    }
+    let mut out: List[List[Value]] = list.new()
+    let mut path: List[Value] = list.new()
+    eval_paths_walk(
+        prog,
+        expr_id,
+        input,
+        mut path,
+        env,
+        mut st,
+        false,
+        scoped fn(
+            _val: Value,
+            _deferred_from: Option[u64],
+            mut path: List[Value],
+            mut _st: EvalState,
+        ) -> Result[(), EvalError] waits {
+            list.push(mut out, val_clone_list(path))
+            Ok(())
+        },
+    )?
+    Ok(take out)
+}
+
+fn walk_recurse_paths(
+    v: Value,
+    mut path: List[Value],
+    mut st: EvalState,
+    emit: scoped fn(
+        val: Value,
+        deferred_from: Option[u64],
+        mut path: List[Value],
+        mut st: EvalState,
+    ) -> Result[(), EvalError] waits,
+) -> Result[(), EvalError] waits {
+    let saved = list.len(path)
+    emit(v, None, mut path, mut st)?
+    match v {
+        Arr(xs) => {
+            for i in 0u64 .. list.len(xs) {
+                list.push(mut path, number(float.from_int(i)))
+                let res = walk_recurse_paths(xs[i], mut path, mut st, emit)
+                truncate_path(mut path, saved)
+                res?
+            }
+        },
+        Obj(o) => {
+            for i in 0u64 .. list.len(o.entries) {
+                list.push(mut path, Str(clone(o.entries[i].key)))
+                let res = walk_recurse_paths(o.entries[i].val, mut path, mut st, emit)
+                truncate_path(mut path, saved)
+                res?
+            }
+        },
+        _ => {},
+    }
+    Ok(())
 }
 
 fn with_getpath_from(
@@ -864,340 +1848,958 @@ fn with_getpath_from(
     Error(runtime_err("Cannot index \(val_type_name(root)) with \(val_type_name(path[start]))"))
 }
 
-fn eval_paths_into(
-    prog: Program,
-    expr_id: u64,
-    cur: Value,
-    prefix: List[Value],
-    env: EnvRef,
+fn emit_field_path(
+    bval: Value,
+    key: String,
+    opt: bool,
+    need_val: bool,
+    mut path: List[Value],
     mut st: EvalState,
-    mut out: List[List[Value]],
+    emit: scoped fn(
+        val: Value,
+        deferred_from: Option[u64],
+        mut path: List[Value],
+        mut st: EvalState,
+    ) -> Result[(), EvalError] waits,
 ) -> Result[(), EvalError] waits {
-    match view prog.exprs[expr_id] {
-        EIdentity => {
-            list.push(mut out, val_clone_list(prefix))
-            Ok(())
-        },
-        ERecurse => {
-            push_recurse_paths(cur, prefix, mut out)
-            Ok(())
-        },
-        EField(base, key, opt) => {
-            let mut base_paths: List[List[Value]] = list.new()
-            eval_paths_into(prog, base, cur, prefix, env, mut st, mut base_paths)?
-            let p_len = list.len(prefix)
-            for i in 0u64 .. list.len(base_paths) {
-                let res = with_getpath_from(
-                    cur,
-                    base_paths[i],
-                    p_len,
-                    scoped fn(bval: Value) -> Result[(), EvalError] waits {
-                        match bval {
-                            Obj(_) | Null => {
-                                let mut p = val_clone_list(base_paths[i])
-                                list.push(mut p, Str(clone(key)))
-                                list.push(mut out, take p)
-                                Ok(())
-                            },
-                            _ => {
-                                if !opt {
-                                    Error(runtime_err(
-                                        "Cannot index \(val_type_name(bval)) with string (\(val_preview(Str(clone(key)))))",
-                                    ))
-                                } else {
-                                    Ok(())
-                                }
-                            },
-                        }
-                    },
-                )
-                match take res {
-                    Ok(()) => {},
-                    Error(take e) => {
-                        if !opt {
-                            return Error(take e)
-                        }
-                    },
+    match bval {
+        Obj(o) => {
+            let saved = list.len(path)
+            list.push(mut path, Str(clone(key)))
+            let res = if !need_val {
+                emit(Null, None, mut path, mut st)
+            } else {
+                match obj_find(o, key) {
+                    Some(idx) => emit(o.entries[idx].val, None, mut path, mut st),
+                    None => emit(Null, None, mut path, mut st),
                 }
+            }
+            truncate_path(mut path, saved)
+            res
+        },
+        Null => {
+            let saved = list.len(path)
+            list.push(mut path, Str(clone(key)))
+            let res = emit(Null, None, mut path, mut st)
+            truncate_path(mut path, saved)
+            res
+        },
+        _ => {
+            if !opt {
+                Error(runtime_err(
+                    "Cannot index \(val_type_name(bval)) with string (\(val_preview(Str(clone(key)))))",
+                ))
+            } else {
+                Ok(())
+            }
+        },
+    }
+}
+
+fn emit_index_one_path(
+    bval: Value,
+    idx_v: Value,
+    opt: bool,
+    need_val: bool,
+    mut path: List[Value],
+    mut st: EvalState,
+    emit: scoped fn(
+        val: Value,
+        deferred_from: Option[u64],
+        mut path: List[Value],
+        mut st: EvalState,
+    ) -> Result[(), EvalError] waits,
+) -> Result[(), EvalError] waits {
+    let saved = list.len(path)
+    match view bval {
+        Obj(o) => {
+            if let Str(k) = view idx_v {
+                list.push(mut path, Str(clone(k)))
+                let res = if !need_val {
+                    emit(Null, None, mut path, mut st)
+                } else {
+                    match obj_find(o, k) {
+                        Some(idx) => emit(o.entries[idx].val, None, mut path, mut st),
+                        None => emit(Null, None, mut path, mut st),
+                    }
+                }
+                truncate_path(mut path, saved)
+                return res
+            }
+        },
+        Null => match view idx_v {
+            Str(k) => {
+                list.push(mut path, Str(clone(k)))
+                let res = emit(Null, None, mut path, mut st)
+                truncate_path(mut path, saved)
+                return res
+            },
+            Num(x, _) => {
+                list.push(mut path, number(x))
+                let res = emit(Null, None, mut path, mut st)
+                truncate_path(mut path, saved)
+                return res
+            },
+            _ => {},
+        },
+        Arr(xs) => {
+            if let Num(x, _) = view idx_v {
+                if float.is_nan(x) || !float.is_finite(x) {
+                    list.push(mut path, number(x))
+                    let res = emit(Null, None, mut path, mut st)
+                    truncate_path(mut path, saved)
+                    return res
+                }
+                let n: i64 = int.narrow(list.len(xs))
+                let raw_i = match f64_to_i64(float.floor(x)) {
+                    Ok(v) => v,
+                    Error(_) => 0i64,
+                }
+                let eff = if raw_i < 0 {
+                    n + raw_i
+                } else {
+                    raw_i
+                }
+                list.push(mut path, number(float.from_int(eff)))
+                let res = if !need_val {
+                    emit(Null, None, mut path, mut st)
+                } else if eff >= 0 && eff < n {
+                    let ui: u64 = int.narrow(eff)
+                    emit(xs[ui], None, mut path, mut st)
+                } else if eff < 0 {
+                    emit(bval, Some(saved), mut path, mut st)
+                } else {
+                    emit(Null, None, mut path, mut st)
+                }
+                truncate_path(mut path, saved)
+                return res
+            }
+        },
+        _ => {},
+    }
+    if !opt {
+        Error(runtime_err("Cannot index \(val_type_name(bval)) with \(val_type_name(idx_v))"))
+    } else {
+        Ok(())
+    }
+}
+
+fn emit_slice_path(
+    bval: Value,
+    sv: Value,
+    ev: Value,
+    opt: bool,
+    need_val: bool,
+    mut path: List[Value],
+    mut st: EvalState,
+    emit: scoped fn(
+        val: Value,
+        deferred_from: Option[u64],
+        mut path: List[Value],
+        mut st: EvalState,
+    ) -> Result[(), EvalError] waits,
+) -> Result[(), EvalError] waits {
+    let saved = list.len(path)
+    match bval {
+        Arr(xs) => {
+            let n: i64 = int.narrow(list.len(xs))
+            let sn = normalize_slice_bound(sv, n, 0, false)?
+            let en = normalize_slice_bound(ev, n, n, true)?
+            let mut so = obj_empty()
+            obj_set(mut so, "start", number(float.from_int(sn)))
+            obj_set(mut so, "end", number(float.from_int(en)))
+            list.push(mut path, object(take so))
+            let res = if !need_val {
+                emit(Null, None, mut path, mut st)
+            } else {
+                let mut sliced: List[Value] = list.new()
+                if sn < en {
+                    let su: u64 = int.narrow(sn)
+                    let eu: u64 = int.narrow(en)
+                    sliced = list.with_capacity(eu - su)
+                    for k in su .. eu {
+                        list.push(mut sliced, val_clone(xs[k]))
+                    }
+                }
+                emit(array(take sliced), None, mut path, mut st)
+            }
+            truncate_path(mut path, saved)
+            res
+        },
+        Str(s) => {
+            let n: i64 = int.narrow(str_char_len(s))
+            let sn = normalize_slice_bound(sv, n, 0, false)?
+            let en = normalize_slice_bound(ev, n, n, true)?
+            let mut so = obj_empty()
+            obj_set(mut so, "start", number(float.from_int(sn)))
+            obj_set(mut so, "end", number(float.from_int(en)))
+            list.push(mut path, object(take so))
+            let res = if !need_val {
+                emit(Null, None, mut path, mut st)
+            } else if sn >= en {
+                emit(Str(string.new()), None, mut path, mut st)
+            } else {
+                emit(
+                    Str(str_slice_chars(s, int.narrow(sn), int.narrow(en))),
+                    None,
+                    mut path,
+                    mut st,
+                )
+            }
+            truncate_path(mut path, saved)
+            res
+        },
+        Null => {
+            let mut so = obj_empty()
+            obj_set(mut so, "start", val_clone(sv))
+            obj_set(mut so, "end", val_clone(ev))
+            list.push(mut path, object(take so))
+            let res = emit(Null, None, mut path, mut st)
+            truncate_path(mut path, saved)
+            res
+        },
+        _ => {
+            if !opt {
+                Error(runtime_err("Cannot slice \(val_type_name(bval))"))
+            } else {
+                Ok(())
+            }
+        },
+    }
+}
+
+fn emit_iter_path(
+    bval: Value,
+    opt: bool,
+    mut path: List[Value],
+    mut st: EvalState,
+    emit: scoped fn(
+        val: Value,
+        deferred_from: Option[u64],
+        mut path: List[Value],
+        mut st: EvalState,
+    ) -> Result[(), EvalError] waits,
+) -> Result[(), EvalError] waits {
+    let saved = list.len(path)
+    match bval {
+        Arr(xs) => {
+            for j in 0u64 .. list.len(xs) {
+                list.push(mut path, number(float.from_int(j)))
+                let res = emit(xs[j], None, mut path, mut st)
+                truncate_path(mut path, saved)
+                res?
             }
             Ok(())
         },
-        EIndex(base, idx_e, opt) => {
-            let mut base_paths: List[List[Value]] = list.new()
-            eval_paths_into(prog, base, cur, prefix, env, mut st, mut base_paths)?
-            let idx_vals = eval_collect(prog, idx_e, cur, env, mut st)?
-            let p_len = list.len(prefix)
-            for i in 0u64 .. list.len(base_paths) {
-                let res = with_getpath_from(
-                    cur,
-                    base_paths[i],
-                    p_len,
-                    scoped fn(bval: Value) -> Result[(), EvalError] waits {
-                        for j in 0u64 .. list.len(idx_vals) {
-                            let mut handled = false
-                            match view bval {
-                                Obj(_) => {
-                                    if let Str(k) = view idx_vals[j] {
-                                        let mut p = val_clone_list(base_paths[i])
-                                        list.push(mut p, Str(clone(k)))
-                                        list.push(mut out, take p)
-                                        handled = true
-                                    }
-                                },
-                                Null => match view idx_vals[j] {
-                                    Str(k) => {
-                                        let mut p = val_clone_list(base_paths[i])
-                                        list.push(mut p, Str(clone(k)))
-                                        list.push(mut out, take p)
-                                        handled = true
-                                    },
-                                    Num(x, _) => {
-                                        let mut p = val_clone_list(base_paths[i])
-                                        list.push(mut p, number(x))
-                                        list.push(mut out, take p)
-                                        handled = true
-                                    },
-                                    _ => {},
-                                },
-                                Arr(xs) => {
-                                    if let Num(x, _) = view idx_vals[j] {
-                                        if float.is_nan(x) || !float.is_finite(x) {
-                                            let mut p = val_clone_list(base_paths[i])
-                                            list.push(mut p, number(x))
-                                            list.push(mut out, take p)
-                                        } else {
-                                            let n: i64 = int.narrow(list.len(xs))
-                                            let raw_i = match f64_to_i64(float.floor(x)) {
-                                                Ok(v) => v,
-                                                Error(_) => 0i64,
-                                            }
-                                            let eff = if raw_i < 0 {
-                                                n + raw_i
-                                            } else {
-                                                raw_i
-                                            }
-                                            let mut p = val_clone_list(base_paths[i])
-                                            list.push(mut p, number(float.from_int(eff)))
-                                            list.push(mut out, take p)
-                                        }
-                                        handled = true
-                                    }
-                                },
-                                _ => {},
-                            }
-                            if !handled && !opt {
-                                return Error(runtime_err(
-                                    "Cannot index \(val_type_name(bval)) with \(val_type_name(idx_vals[j]))",
-                                ))
-                            }
-                        }
+        Obj(o) => {
+            for j in 0u64 .. list.len(o.entries) {
+                list.push(mut path, Str(clone(o.entries[j].key)))
+                let res = emit(o.entries[j].val, None, mut path, mut st)
+                truncate_path(mut path, saved)
+                res?
+            }
+            Ok(())
+        },
+        _ => {
+            if !opt {
+                Error(runtime_err(
+                    "Cannot iterate over \(val_type_name(bval)) (\(val_preview(bval)))",
+                ))
+            } else {
+                Ok(())
+            }
+        },
+    }
+}
+
+fn resolve_deferred_and(
+    bval: Value,
+    deferred_from: Option[u64],
+    opt: bool,
+    mut path: List[Value],
+    mut st: EvalState,
+    cb: scoped fn(
+        v: Value,
+        mut path: List[Value],
+        mut st: EvalState,
+    ) -> Result[(), EvalError] waits,
+) -> Result[(), EvalError] waits {
+    match deferred_from {
+        None => cb(bval, mut path, mut st),
+        Some(start) => {
+            let tail = clone_path_tail(path, start)
+            let mut reached = false
+            let res = with_getpath_from(
+                bval,
+                tail,
+                0,
+                scoped fn(resolved: Value) -> Result[(), EvalError] waits {
+                    reached = true
+                    cb(resolved, mut path, mut st)
+                },
+            )
+            match take res {
+                Ok(()) => Ok(()),
+                Error(take e) => {
+                    if !reached && opt {
                         Ok(())
-                    },
-                )
-                match take res {
-                    Ok(()) => {},
-                    Error(take e) => {
-                        if !opt {
-                            return Error(take e)
+                    } else {
+                        Error(take e)
+                    }
+                },
+            }
+        },
+    }
+}
+
+fn eval_paths_walk(
+    prog: Program,
+    expr_id: u64,
+    cur: Value,
+    mut path: List[Value],
+    env: EnvRef,
+    mut st: EvalState,
+    need_val: bool,
+    emit: scoped fn(
+        val: Value,
+        deferred_from: Option[u64],
+        mut path: List[Value],
+        mut st: EvalState,
+    ) -> Result[(), EvalError] waits,
+) -> Result[(), EvalError] waits {
+    match view prog.exprs[expr_id] {
+        EIdentity => emit(cur, None, mut path, mut st),
+        ERecurse => walk_recurse_paths(cur, mut path, mut st, emit),
+        EField(base, key, opt) => {
+            if let EIdentity = view prog.exprs[base] {
+                return emit_field_path(cur, key, opt, need_val, mut path, mut st, emit)
+            }
+            eval_paths_walk(
+                prog,
+                base,
+                cur,
+                mut path,
+                env,
+                mut st,
+                true,
+                scoped fn(
+                    bval: Value,
+                    deferred_from: Option[u64],
+                    mut path: List[Value],
+                    mut st: EvalState,
+                ) -> Result[(), EvalError] waits {
+                    match deferred_from {
+                        None => emit_field_path(bval, key, opt, need_val, mut path, mut st, emit),
+                        Some(
+                            _,
+                        ) => resolve_deferred_and(
+                            bval,
+                            deferred_from,
+                            opt,
+                            mut path,
+                            mut st,
+                            scoped fn(
+                                resolved: Value,
+                                mut path: List[Value],
+                                mut st: EvalState,
+                            ) -> Result[(), EvalError] waits {
+                                emit_field_path(
+                                    resolved,
+                                    key,
+                                    opt,
+                                    need_val,
+                                    mut path,
+                                    mut st,
+                                    emit,
+                                )
+                            },
+                        ),
+                    }
+                },
+            )
+        },
+        EIndex(base, idx_e, opt) => {
+            match view prog.exprs[idx_e] {
+                ELitNum(x, _) => {
+                    let iv = number(x)
+                    if let EIdentity = view prog.exprs[base] {
+                        return emit_index_one_path(cur, iv, opt, need_val, mut path, mut st, emit)
+                    }
+                    return eval_paths_walk(
+                        prog,
+                        base,
+                        cur,
+                        mut path,
+                        env,
+                        mut st,
+                        true,
+                        scoped fn(
+                            bval: Value,
+                            deferred_from: Option[u64],
+                            mut path: List[Value],
+                            mut st: EvalState,
+                        ) -> Result[(), EvalError] waits {
+                            match deferred_from {
+                                None => emit_index_one_path(
+                                    bval,
+                                    iv,
+                                    opt,
+                                    need_val,
+                                    mut path,
+                                    mut st,
+                                    emit,
+                                ),
+                                Some(
+                                    _,
+                                ) => resolve_deferred_and(
+                                    bval,
+                                    deferred_from,
+                                    opt,
+                                    mut path,
+                                    mut st,
+                                    scoped fn(
+                                        resolved: Value,
+                                        mut path: List[Value],
+                                        mut st: EvalState,
+                                    ) -> Result[(), EvalError] waits {
+                                        emit_index_one_path(
+                                            resolved,
+                                            iv,
+                                            opt,
+                                            need_val,
+                                            mut path,
+                                            mut st,
+                                            emit,
+                                        )
+                                    },
+                                ),
+                            }
+                        },
+                    )
+                },
+                ELitStr(k) => {
+                    let iv = Str(clone(k))
+                    if let EIdentity = view prog.exprs[base] {
+                        return emit_index_one_path(cur, iv, opt, need_val, mut path, mut st, emit)
+                    }
+                    return eval_paths_walk(
+                        prog,
+                        base,
+                        cur,
+                        mut path,
+                        env,
+                        mut st,
+                        true,
+                        scoped fn(
+                            bval: Value,
+                            deferred_from: Option[u64],
+                            mut path: List[Value],
+                            mut st: EvalState,
+                        ) -> Result[(), EvalError] waits {
+                            match deferred_from {
+                                None => emit_index_one_path(
+                                    bval,
+                                    iv,
+                                    opt,
+                                    need_val,
+                                    mut path,
+                                    mut st,
+                                    emit,
+                                ),
+                                Some(
+                                    _,
+                                ) => resolve_deferred_and(
+                                    bval,
+                                    deferred_from,
+                                    opt,
+                                    mut path,
+                                    mut st,
+                                    scoped fn(
+                                        resolved: Value,
+                                        mut path: List[Value],
+                                        mut st: EvalState,
+                                    ) -> Result[(), EvalError] waits {
+                                        emit_index_one_path(
+                                            resolved,
+                                            iv,
+                                            opt,
+                                            need_val,
+                                            mut path,
+                                            mut st,
+                                            emit,
+                                        )
+                                    },
+                                ),
+                            }
+                        },
+                    )
+                },
+                _ => {},
+            }
+            if prog.single[idx_e] {
+                if let EIdentity = view prog.exprs[base] {
+                    let Some(take iv) = eval_single_opt(prog, idx_e, cur, env, mut st)? else {
+                        return Ok(())
+                    }
+                    return emit_index_one_path(cur, iv, opt, need_val, mut path, mut st, emit)
+                }
+                let mut evaluated = false
+                let mut cached_idx: Option[Value] = None
+                eval_paths_walk(
+                    prog,
+                    base,
+                    cur,
+                    mut path,
+                    env,
+                    mut st,
+                    true,
+                    scoped fn(
+                        bval: Value,
+                        deferred_from: Option[u64],
+                        mut path: List[Value],
+                        mut st: EvalState,
+                    ) -> Result[(), EvalError] waits {
+                        if !evaluated {
+                            cached_idx = eval_single_opt(prog, idx_e, cur, env, mut st)?
+                            evaluated = true
+                        }
+                        if let Some(iv) = view cached_idx {
+                            resolve_deferred_and(
+                                bval,
+                                deferred_from,
+                                opt,
+                                mut path,
+                                mut st,
+                                scoped fn(
+                                    resolved: Value,
+                                    mut path: List[Value],
+                                    mut st: EvalState,
+                                ) -> Result[(), EvalError] waits {
+                                    emit_index_one_path(
+                                        resolved,
+                                        iv,
+                                        opt,
+                                        need_val,
+                                        mut path,
+                                        mut st,
+                                        emit,
+                                    )
+                                },
+                            )
+                        } else {
+                            resolve_deferred_and(
+                                bval,
+                                deferred_from,
+                                opt,
+                                mut path,
+                                mut st,
+                                scoped fn(
+                                    _resolved: Value,
+                                    mut _path: List[Value],
+                                    mut _st: EvalState,
+                                ) -> Result[(), EvalError] waits {
+                                    Ok(())
+                                },
+                            )
                         }
                     },
+                )?
+                if !evaluated {
+                    let _ = eval_single_opt(prog, idx_e, cur, env, mut st)?
                 }
+                return Ok(())
+            }
+            if let EIdentity = view prog.exprs[base] {
+                let idx_vals = eval_collect(prog, idx_e, cur, env, mut st)?
+                for j in 0u64 .. list.len(idx_vals) {
+                    emit_index_one_path(cur, idx_vals[j], opt, need_val, mut path, mut st, emit)?
+                }
+                return Ok(())
+            }
+            let mut cached_vals: Option[List[Value]] = None
+            eval_paths_walk(
+                prog,
+                base,
+                cur,
+                mut path,
+                env,
+                mut st,
+                true,
+                scoped fn(
+                    bval: Value,
+                    deferred_from: Option[u64],
+                    mut path: List[Value],
+                    mut st: EvalState,
+                ) -> Result[(), EvalError] waits {
+                    if let None = view cached_vals {
+                        cached_vals = Some(eval_collect(prog, idx_e, cur, env, mut st)?)
+                    }
+                    resolve_deferred_and(
+                        bval,
+                        deferred_from,
+                        opt,
+                        mut path,
+                        mut st,
+                        scoped fn(
+                            resolved: Value,
+                            mut path: List[Value],
+                            mut st: EvalState,
+                        ) -> Result[(), EvalError] waits {
+                            if let Some(vs) = view cached_vals {
+                                for j in 0u64 .. list.len(vs) {
+                                    emit_index_one_path(
+                                        resolved,
+                                        vs[j],
+                                        opt,
+                                        need_val,
+                                        mut path,
+                                        mut st,
+                                        emit,
+                                    )?
+                                }
+                            }
+                            Ok(())
+                        },
+                    )
+                },
+            )?
+            if let None = view cached_vals {
+                let _ = eval_collect(prog, idx_e, cur, env, mut st)?
             }
             Ok(())
         },
         ESlice(base, s_opt, e_opt, opt) => {
-            let mut base_paths: List[List[Value]] = list.new()
-            eval_paths_into(prog, base, cur, prefix, env, mut st, mut base_paths)?
-            let sv = match s_opt {
-                Some(se) => eval_single(prog, se, cur, env, mut st)?,
-                None => Null,
+            if let EIdentity = view prog.exprs[base] {
+                let sv = match s_opt {
+                    Some(se) => eval_single(prog, se, cur, env, mut st)?,
+                    None => Null,
+                }
+                let ev = match e_opt {
+                    Some(ee) => eval_single(prog, ee, cur, env, mut st)?,
+                    None => Null,
+                }
+                return emit_slice_path(cur, sv, ev, opt, need_val, mut path, mut st, emit)
             }
-            let ev = match e_opt {
-                Some(ee) => eval_single(prog, ee, cur, env, mut st)?,
-                None => Null,
-            }
-            let p_len = list.len(prefix)
-            for i in 0u64 .. list.len(base_paths) {
-                let res = with_getpath_from(
-                    cur,
-                    base_paths[i],
-                    p_len,
-                    scoped fn(bval: Value) -> Result[(), EvalError] waits {
-                        match bval {
-                            Arr(xs) => {
-                                let n: i64 = int.narrow(list.len(xs))
-                                let sn = normalize_slice_bound(sv, n, 0, false)?
-                                let en = normalize_slice_bound(ev, n, n, true)?
-                                let mut so = obj_empty()
-                                obj_set(mut so, "start", number(float.from_int(sn)))
-                                obj_set(mut so, "end", number(float.from_int(en)))
-                                let mut p = val_clone_list(base_paths[i])
-                                list.push(mut p, object(take so))
-                                list.push(mut out, take p)
-                                Ok(())
-                            },
-                            Str(s) => {
-                                let n: i64 = int.narrow(str_char_len(s))
-                                let sn = normalize_slice_bound(sv, n, 0, false)?
-                                let en = normalize_slice_bound(ev, n, n, true)?
-                                let mut so = obj_empty()
-                                obj_set(mut so, "start", number(float.from_int(sn)))
-                                obj_set(mut so, "end", number(float.from_int(en)))
-                                let mut p = val_clone_list(base_paths[i])
-                                list.push(mut p, object(take so))
-                                list.push(mut out, take p)
-                                Ok(())
-                            },
-                            Null => {
-                                let mut so = obj_empty()
-                                obj_set(mut so, "start", val_clone(sv))
-                                obj_set(mut so, "end", val_clone(ev))
-                                let mut p = val_clone_list(base_paths[i])
-                                list.push(mut p, object(take so))
-                                list.push(mut out, take p)
-                                Ok(())
-                            },
-                            _ => {
-                                if !opt {
-                                    Error(runtime_err("Cannot slice \(val_type_name(bval))"))
-                                } else {
-                                    Ok(())
-                                }
-                            },
+            let mut evaluated = false
+            let mut sv = Null
+            let mut ev = Null
+            eval_paths_walk(
+                prog,
+                base,
+                cur,
+                mut path,
+                env,
+                mut st,
+                true,
+                scoped fn(
+                    bval: Value,
+                    deferred_from: Option[u64],
+                    mut path: List[Value],
+                    mut st: EvalState,
+                ) -> Result[(), EvalError] waits {
+                    if !evaluated {
+                        sv = match s_opt {
+                            Some(se) => eval_single(prog, se, cur, env, mut st)?,
+                            None => Null,
                         }
-                    },
-                )
-                match take res {
-                    Ok(()) => {},
-                    Error(take e) => {
-                        if !opt {
-                            return Error(take e)
+                        ev = match e_opt {
+                            Some(ee) => eval_single(prog, ee, cur, env, mut st)?,
+                            None => Null,
                         }
-                    },
+                        evaluated = true
+                    }
+                    resolve_deferred_and(
+                        bval,
+                        deferred_from,
+                        opt,
+                        mut path,
+                        mut st,
+                        scoped fn(
+                            resolved: Value,
+                            mut path: List[Value],
+                            mut st: EvalState,
+                        ) -> Result[(), EvalError] waits {
+                            emit_slice_path(resolved, sv, ev, opt, need_val, mut path, mut st, emit)
+                        },
+                    )
+                },
+            )?
+            if !evaluated {
+                let _ = match s_opt {
+                    Some(se) => eval_single(prog, se, cur, env, mut st)?,
+                    None => Null,
+                }
+                let _ = match e_opt {
+                    Some(ee) => eval_single(prog, ee, cur, env, mut st)?,
+                    None => Null,
                 }
             }
             Ok(())
         },
         EIter(base, opt) => {
-            let mut base_paths: List[List[Value]] = list.new()
-            eval_paths_into(prog, base, cur, prefix, env, mut st, mut base_paths)?
-            let p_len = list.len(prefix)
-            for i in 0u64 .. list.len(base_paths) {
-                let res = with_getpath_from(
-                    cur,
-                    base_paths[i],
-                    p_len,
-                    scoped fn(bval: Value) -> Result[(), EvalError] waits {
-                        match bval {
-                            Arr(xs) => {
-                                for j in 0u64 .. list.len(xs) {
-                                    let mut p = val_clone_list(base_paths[i])
-                                    list.push(mut p, number(float.from_int(j)))
-                                    list.push(mut out, take p)
-                                }
-                                Ok(())
-                            },
-                            Obj(o) => {
-                                for j in 0u64 .. list.len(o.entries) {
-                                    let mut p = val_clone_list(base_paths[i])
-                                    list.push(mut p, Str(clone(o.entries[j].key)))
-                                    list.push(mut out, take p)
-                                }
-                                Ok(())
-                            },
-                            _ => {
-                                if !opt {
-                                    Error(runtime_err(
-                                        "Cannot iterate over \(val_type_name(bval)) (\(val_preview(bval)))",
-                                    ))
-                                } else {
-                                    Ok(())
-                                }
-                            },
-                        }
-                    },
-                )
-                match take res {
-                    Ok(()) => {},
-                    Error(take e) => {
-                        if !opt {
-                            return Error(take e)
-                        }
-                    },
-                }
+            if let EIdentity = view prog.exprs[base] {
+                return emit_iter_path(cur, opt, mut path, mut st, emit)
             }
-            Ok(())
+            eval_paths_walk(
+                prog,
+                base,
+                cur,
+                mut path,
+                env,
+                mut st,
+                true,
+                scoped fn(
+                    bval: Value,
+                    deferred_from: Option[u64],
+                    mut path: List[Value],
+                    mut st: EvalState,
+                ) -> Result[(), EvalError] waits {
+                    match deferred_from {
+                        None => emit_iter_path(bval, opt, mut path, mut st, emit),
+                        Some(
+                            _,
+                        ) => resolve_deferred_and(
+                            bval,
+                            deferred_from,
+                            opt,
+                            mut path,
+                            mut st,
+                            scoped fn(
+                                resolved: Value,
+                                mut path: List[Value],
+                                mut st: EvalState,
+                            ) -> Result[(), EvalError] waits {
+                                emit_iter_path(resolved, opt, mut path, mut st, emit)
+                            },
+                        ),
+                    }
+                },
+            )
         },
         EPipe(lhs, rhs) => {
-            let mut mid_paths: List[List[Value]] = list.new()
-            eval_paths_into(prog, lhs, cur, prefix, env, mut st, mut mid_paths)?
-            let p_len = list.len(prefix)
-            for i in 0u64 .. list.len(mid_paths) {
-                with_getpath_from(
-                    cur,
-                    mid_paths[i],
-                    p_len,
-                    scoped fn(mval: Value) -> Result[(), EvalError] waits {
-                        eval_paths_into(prog, rhs, mval, mid_paths[i], env, mut st, mut out)
-                    },
-                )?
-            }
-            Ok(())
+            eval_paths_walk(
+                prog,
+                lhs,
+                cur,
+                mut path,
+                env,
+                mut st,
+                true,
+                scoped fn(
+                    mval: Value,
+                    deferred_from: Option[u64],
+                    mut path: List[Value],
+                    mut st: EvalState,
+                ) -> Result[(), EvalError] waits {
+                    match deferred_from {
+                        None => eval_paths_walk(
+                            prog,
+                            rhs,
+                            mval,
+                            mut path,
+                            env,
+                            mut st,
+                            need_val,
+                            emit,
+                        ),
+                        Some(
+                            _,
+                        ) => resolve_deferred_and(
+                            mval,
+                            deferred_from,
+                            false,
+                            mut path,
+                            mut st,
+                            scoped fn(
+                                resolved: Value,
+                                mut path: List[Value],
+                                mut st: EvalState,
+                            ) -> Result[(), EvalError] waits {
+                                eval_paths_walk(
+                                    prog,
+                                    rhs,
+                                    resolved,
+                                    mut path,
+                                    env,
+                                    mut st,
+                                    need_val,
+                                    emit,
+                                )
+                            },
+                        ),
+                    }
+                },
+            )
         },
         EComma(lhs, rhs) => {
-            eval_paths_into(prog, lhs, cur, prefix, env, mut st, mut out)?
-            eval_paths_into(prog, rhs, cur, prefix, env, mut st, mut out)
+            eval_paths_walk(prog, lhs, cur, mut path, env, mut st, need_val, emit)?
+            eval_paths_walk(prog, rhs, cur, mut path, env, mut st, need_val, emit)
         },
         EBind(lhs, pat, rhs) => {
             let vals = eval_collect(prog, lhs, cur, env, mut st)?
             for i in 0u64 .. list.len(vals) {
                 let saved_vars = list.len(st.vars)
                 let new_env = bind_pattern(prog, pat, vals[i], cur, env, mut st)?
-                let res = eval_paths_into(prog, rhs, cur, prefix, new_env, mut st, mut out)
+                let res = eval_paths_walk(prog, rhs, cur, mut path, new_env, mut st, need_val, emit)
                 list.truncate(mut st.vars, saved_vars)
                 res?
             }
             Ok(())
         },
         EOpt(inner) => {
-            let saved = list.len(out)
-            match eval_paths_into(prog, inner, cur, prefix, env, mut st, mut out) {
-                Ok(()) => Ok(()),
-                Error(RuntimeErr(_)) => {
-                    let _ = saved
-                    Ok(())
+            let saved = list.len(path)
+            let mut emit_err: Option[EvalError] = None
+            let res = eval_paths_walk(
+                prog,
+                inner,
+                cur,
+                mut path,
+                env,
+                mut st,
+                need_val,
+                scoped fn(
+                    val: Value,
+                    deferred_from: Option[u64],
+                    mut path: List[Value],
+                    mut st: EvalState,
+                ) -> Result[(), EvalError] waits {
+                    match emit(val, deferred_from, mut path, mut st) {
+                        Ok(()) => Ok(()),
+                        Error(take e) => {
+                            emit_err = Some(take e)
+                            Error(runtime_err("__emit_err__"))
+                        },
+                    }
                 },
+            )
+            truncate_path(mut path, saved)
+            if let Some(take e) = take emit_err {
+                return Error(take e)
+            }
+            match take res {
+                Ok(()) => Ok(()),
+                Error(RuntimeErr(_)) => Ok(()),
                 Error(take e) => Error(take e),
             }
         },
         ETry(inner, handler) => {
-            match eval_paths_into(prog, inner, cur, prefix, env, mut st, mut out) {
+            let saved = list.len(path)
+            let mut emit_err: Option[EvalError] = None
+            let res = eval_paths_walk(
+                prog,
+                inner,
+                cur,
+                mut path,
+                env,
+                mut st,
+                need_val,
+                scoped fn(
+                    val: Value,
+                    deferred_from: Option[u64],
+                    mut path: List[Value],
+                    mut st: EvalState,
+                ) -> Result[(), EvalError] waits {
+                    match emit(val, deferred_from, mut path, mut st) {
+                        Ok(()) => Ok(()),
+                        Error(take e) => {
+                            emit_err = Some(take e)
+                            Error(runtime_err("__emit_err__"))
+                        },
+                    }
+                },
+            )
+            truncate_path(mut path, saved)
+            if let Some(take e) = take emit_err {
+                return Error(take e)
+            }
+            match take res {
                 Ok(()) => Ok(()),
                 Error(RuntimeErr(take ev)) => match handler {
-                    Some(h) => eval_paths_into(prog, h, ev, prefix, env, mut st, mut out),
+                    Some(h) => {
+                        if !need_val {
+                            eval_paths_walk(prog, h, ev, mut path, env, mut st, false, emit)
+                        } else {
+                            eval_paths_walk(
+                                prog,
+                                h,
+                                ev,
+                                mut path,
+                                env,
+                                mut st,
+                                false,
+                                scoped fn(
+                                    _v: Value,
+                                    _def: Option[u64],
+                                    mut path: List[Value],
+                                    mut st: EvalState,
+                                ) -> Result[(), EvalError] waits {
+                                    emit(cur, Some(saved), mut path, mut st)
+                                },
+                            )
+                        }
+                    },
                     None => Ok(()),
                 },
                 Error(take e) => Error(take e),
             }
         },
         EIf(cond, then_br, elifs, else_br) => {
+            if prog.single[cond] {
+                let Some(take cv) = eval_single_opt(prog, cond, cur, env, mut st)? else {
+                    return Ok(())
+                }
+                if val_truthy(cv) {
+                    return eval_paths_walk(
+                        prog,
+                        then_br,
+                        cur,
+                        mut path,
+                        env,
+                        mut st,
+                        need_val,
+                        emit,
+                    )
+                }
+                for j in 0u64 .. list.len(elifs) {
+                    let ec = eval_single(prog, elifs[j].cond, cur, env, mut st)?
+                    if val_truthy(ec) {
+                        return eval_paths_walk(
+                            prog,
+                            elifs[j].then_br,
+                            cur,
+                            mut path,
+                            env,
+                            mut st,
+                            need_val,
+                            emit,
+                        )
+                    }
+                }
+                return match else_br {
+                    Some(
+                        eb,
+                    ) => eval_paths_walk(prog, eb, cur, mut path, env, mut st, need_val, emit),
+                    None => emit(cur, None, mut path, mut st),
+                }
+            }
             let cvals = eval_collect(prog, cond, cur, env, mut st)?
             for i in 0u64 .. list.len(cvals) {
                 if val_truthy(cvals[i]) {
-                    eval_paths_into(prog, then_br, cur, prefix, env, mut st, mut out)?
+                    eval_paths_walk(prog, then_br, cur, mut path, env, mut st, need_val, emit)?
                 } else {
                     let mut matched = false
                     for j in 0u64 .. list.len(elifs) {
                         let ec = eval_single(prog, elifs[j].cond, cur, env, mut st)?
                         if val_truthy(ec) {
-                            eval_paths_into(
+                            eval_paths_walk(
                                 prog,
                                 elifs[j].then_br,
                                 cur,
-                                prefix,
+                                mut path,
                                 env,
                                 mut st,
-                                mut out,
+                                need_val,
+                                emit,
                             )?
                             matched = true
                             break
@@ -1207,8 +2809,17 @@ fn eval_paths_into(
                         match else_br {
                             Some(
                                 eb,
-                            ) => eval_paths_into(prog, eb, cur, prefix, env, mut st, mut out)?,
-                            None => list.push(mut out, val_clone_list(prefix)),
+                            ) => eval_paths_walk(
+                                prog,
+                                eb,
+                                cur,
+                                mut path,
+                                env,
+                                mut st,
+                                need_val,
+                                emit,
+                            )?,
+                            None => emit(cur, None, mut path, mut st)?,
                         }
                     }
                 }
@@ -1230,7 +2841,7 @@ fn eval_paths_into(
                     true,
                 )
             }
-            let res = eval_paths_into(prog, body, cur, prefix, cur_env, mut st, mut out)
+            let res = eval_paths_walk(prog, body, cur, mut path, cur_env, mut st, need_val, emit)
             list.truncate(mut st.funcs, saved_funcs)
             res
         },
@@ -1241,7 +2852,7 @@ fn eval_paths_into(
                 let fenv = st.funcs[fidx].closure.env
                 let fparams = clone_func_params(st.funcs[fidx].closure.params)
                 if arity == 0 {
-                    return eval_paths_into(prog, fbody, cur, prefix, fenv, mut st, mut out)
+                    return eval_paths_walk(prog, fbody, cur, mut path, fenv, mut st, need_val, emit)
                 }
                 // Bind filter/value params for path evaluation
                 let saved_vars = list.len(st.vars)
@@ -1264,7 +2875,16 @@ fn eval_paths_into(
                         )
                     }
                 }
-                let res = eval_paths_into(prog, fbody, cur, prefix, call_env, mut st, mut out)
+                let res = eval_paths_walk(
+                    prog,
+                    fbody,
+                    cur,
+                    mut path,
+                    call_env,
+                    mut st,
+                    need_val,
+                    emit,
+                )
                 list.truncate(mut st.vars, saved_vars)
                 list.truncate(mut st.funcs, saved_funcs)
                 return res
@@ -1272,48 +2892,124 @@ fn eval_paths_into(
             if name == "empty" && arity == 0 {
                 Ok(())
             } else if name == "select" && arity == 1 {
+                if prog.single[args[0]] {
+                    let Some(take cv) = eval_single_opt(prog, args[0], cur, env, mut st)? else {
+                        return Ok(())
+                    }
+                    if val_truthy(cv) {
+                        emit(cur, None, mut path, mut st)?
+                    }
+                    return Ok(())
+                }
                 let conds = eval_collect(prog, args[0], cur, env, mut st)?
                 for i in 0u64 .. list.len(conds) {
                     if val_truthy(conds[i]) {
-                        list.push(mut out, val_clone_list(prefix))
+                        emit(cur, None, mut path, mut st)?
                     }
                 }
                 Ok(())
             } else if name == "getpath" && arity == 1 {
                 let pvals = eval_collect(prog, args[0], cur, env, mut st)?
+                let saved = list.len(path)
                 for i in 0u64 .. list.len(pvals) {
                     let Arr(segs) = view pvals[i] else {
                         return Error(runtime_err("Path must be specified as an array"))
                     }
-                    let mut p = val_clone_list(prefix)
                     for j in 0u64 .. list.len(segs) {
-                        list.push(mut p, val_clone(segs[j]))
+                        list.push(mut path, val_clone(segs[j]))
                     }
-                    list.push(mut out, take p)
+                    let res = if need_val {
+                        emit(cur, Some(saved), mut path, mut st)
+                    } else {
+                        emit(Null, None, mut path, mut st)
+                    }
+                    truncate_path(mut path, saved)
+                    res?
                 }
                 Ok(())
             } else if name == "first" && arity == 1 {
-                let mut sub: List[List[Value]] = list.new()
-                eval_paths_into(prog, args[0], cur, prefix, env, mut st, mut sub)?
-                if list.len(sub) > 0 {
-                    list.push(mut out, val_clone_list(sub[0]))
+                let saved = list.len(path)
+                let mut picked: Option[List[Value]] = None
+                let walk_res = eval_paths_walk(
+                    prog,
+                    args[0],
+                    cur,
+                    mut path,
+                    env,
+                    mut st,
+                    false,
+                    scoped fn(
+                        _v: Value,
+                        _def: Option[u64],
+                        mut path: List[Value],
+                        mut _st: EvalState,
+                    ) -> Result[(), EvalError] waits {
+                        if let None = view picked {
+                            picked = Some(clone_path_tail(path, saved))
+                        }
+                        Ok(())
+                    },
+                )
+                truncate_path(mut path, saved)
+                walk_res?
+                if let Some(take tail) = take picked {
+                    for j in 0u64 .. list.len(tail) {
+                        list.push(mut path, val_clone(tail[j]))
+                    }
+                    let res = if need_val {
+                        emit(cur, Some(saved), mut path, mut st)
+                    } else {
+                        emit(Null, None, mut path, mut st)
+                    }
+                    truncate_path(mut path, saved)
+                    res?
                 }
                 Ok(())
             } else if name == "last" && arity == 1 {
-                let mut sub: List[List[Value]] = list.new()
-                eval_paths_into(prog, args[0], cur, prefix, env, mut st, mut sub)?
-                let n = list.len(sub)
-                if n > 0 {
-                    list.push(mut out, val_clone_list(sub[n - 1]))
+                let saved = list.len(path)
+                let mut picked: Option[List[Value]] = None
+                let walk_res = eval_paths_walk(
+                    prog,
+                    args[0],
+                    cur,
+                    mut path,
+                    env,
+                    mut st,
+                    false,
+                    scoped fn(
+                        _v: Value,
+                        _def: Option[u64],
+                        mut path: List[Value],
+                        mut _st: EvalState,
+                    ) -> Result[(), EvalError] waits {
+                        picked = Some(clone_path_tail(path, saved))
+                        Ok(())
+                    },
+                )
+                truncate_path(mut path, saved)
+                walk_res?
+                if let Some(take tail) = take picked {
+                    for j in 0u64 .. list.len(tail) {
+                        list.push(mut path, val_clone(tail[j]))
+                    }
+                    let res = if need_val {
+                        emit(cur, Some(saved), mut path, mut st)
+                    } else {
+                        emit(Null, None, mut path, mut st)
+                    }
+                    truncate_path(mut path, saved)
+                    res?
                 }
                 Ok(())
             } else if name == "first" && arity == 0 {
                 match cur {
                     Arr(xs) => {
                         if list.len(xs) > 0 {
-                            let mut p = val_clone_list(prefix)
-                            list.push(mut p, number(0.0))
-                            list.push(mut out, take p)
+                            let saved = list.len(path)
+                            list.push(mut path, number(0.0))
+                            let res = emit(xs[0], None, mut path, mut st)
+                            truncate_path(mut path, saved)
+                            res?
                         }
                         Ok(())
                     },
@@ -1323,24 +3019,26 @@ fn eval_paths_into(
                 match cur {
                     Arr(xs) => {
                         let n = list.len(xs)
-                        let mut p = val_clone_list(prefix)
-                        if n > 0 {
-                            list.push(mut p, number(float.from_int(n - 1)))
+                        let saved = list.len(path)
+                        let res = if n > 0 {
+                            list.push(mut path, number(float.from_int(n - 1)))
+                            emit(xs[n - 1], None, mut path, mut st)
                         } else {
-                            list.push(mut p, number(-1.0))
+                            list.push(mut path, number(-1.0))
+                            emit(Null, None, mut path, mut st)
                         }
-                        list.push(mut out, take p)
-                        Ok(())
+                        truncate_path(mut path, saved)
+                        res
                     },
                     _ => Error(runtime_err("Cannot index \(val_type_name(cur)) with number")),
                 }
             } else if name == "nth" && arity == 1 {
                 let ns = eval_collect(prog, args[0], cur, env, mut st)?
+                let saved = list.len(path)
                 for i in 0u64 .. list.len(ns) {
                     let Num(x, _) = view ns[i] else {
                         return Error(runtime_err("Cannot index with non-number"))
                     }
-                    let mut p = val_clone_list(prefix)
                     if let Arr(xs) = view cur {
                         let len: i64 = int.narrow(list.len(xs))
                         let raw_i = match f64_to_i64(float.floor(x)) {
@@ -1352,69 +3050,73 @@ fn eval_paths_into(
                         } else {
                             raw_i
                         }
-                        list.push(mut p, number(float.from_int(eff)))
+                        list.push(mut path, number(float.from_int(eff)))
                     } else {
-                        list.push(mut p, number(x))
+                        list.push(mut path, number(x))
                     }
-                    list.push(mut out, take p)
+                    let res = if need_val {
+                        emit(cur, Some(saved), mut path, mut st)
+                    } else {
+                        emit(Null, None, mut path, mut st)
+                    }
+                    truncate_path(mut path, saved)
+                    res?
                 }
                 Ok(())
             } else if name == "values" && arity == 0 {
                 if let Null = cur {
                     Ok(())
                 } else {
-                    list.push(mut out, val_clone_list(prefix))
-                    Ok(())
+                    emit(cur, None, mut path, mut st)
                 }
             } else if name == "arrays" && arity == 0 {
                 if let Arr(_) = cur {
-                    list.push(mut out, val_clone_list(prefix))
+                    emit(cur, None, mut path, mut st)
+                } else {
+                    Ok(())
                 }
-                Ok(())
             } else if name == "objects" && arity == 0 {
                 if let Obj(_) = cur {
-                    list.push(mut out, val_clone_list(prefix))
+                    emit(cur, None, mut path, mut st)
+                } else {
+                    Ok(())
                 }
-                Ok(())
             } else if name == "numbers" && arity == 0 {
                 if let Num(_, _) = cur {
-                    list.push(mut out, val_clone_list(prefix))
+                    emit(cur, None, mut path, mut st)
+                } else {
+                    Ok(())
                 }
-                Ok(())
             } else if name == "strings" && arity == 0 {
                 if let Str(_) = cur {
-                    list.push(mut out, val_clone_list(prefix))
+                    emit(cur, None, mut path, mut st)
+                } else {
+                    Ok(())
                 }
-                Ok(())
             } else if name == "booleans" && arity == 0 {
                 if let Bool(_) = cur {
-                    list.push(mut out, val_clone_list(prefix))
+                    emit(cur, None, mut path, mut st)
+                } else {
+                    Ok(())
                 }
-                Ok(())
             } else if name == "nulls" && arity == 0 {
                 if let Null = cur {
-                    list.push(mut out, val_clone_list(prefix))
+                    emit(cur, None, mut path, mut st)
+                } else {
+                    Ok(())
                 }
-                Ok(())
             } else if name == "scalars" && arity == 0 {
                 match cur {
                     Arr(_) | Obj(_) => Ok(()),
-                    _ => {
-                        list.push(mut out, val_clone_list(prefix))
-                        Ok(())
-                    },
+                    _ => emit(cur, None, mut path, mut st),
                 }
             } else if name == "iterables" && arity == 0 {
                 match cur {
-                    Arr(_) | Obj(_) => {
-                        list.push(mut out, val_clone_list(prefix))
-                        Ok(())
-                    },
+                    Arr(_) | Obj(_) => emit(cur, None, mut path, mut st),
                     _ => Ok(()),
                 }
             } else if name == "recurse" && arity == 0 {
-                push_recurse_paths(cur, prefix, mut out)
-                Ok(())
+                walk_recurse_paths(cur, mut path, mut st, emit)
             } else {
                 Error(runtime_err("Invalid path expression near call to \(name)/\(arity)"))
             }
@@ -1436,6 +3138,22 @@ fn eval_assign_owned(
     let paths = eval_paths_collect(prog, lhs, input, env, mut st)?
     match op {
         AssignSet => {
+            if prog.single[rhs] {
+                let Some(take rv) = eval_single_opt(prog, rhs, input, env, mut st)? else {
+                    return Ok(FlowNext)
+                }
+                let mut base_doc = take input
+                let pn = list.len(paths)
+                for pi in 0u64 .. pn {
+                    if pi + 1 == pn {
+                        setpath_mut(mut base_doc, paths[pi], take rv)?
+                        return emit(mut st, take base_doc)
+                    } else {
+                        setpath_mut(mut base_doc, paths[pi], val_clone(rv))?
+                    }
+                }
+                return emit(mut st, take base_doc)
+            }
             let mut rvals = eval_collect(prog, rhs, input, env, mut st)?
             let rn = list.len(rvals)
             if rn == 0 {
@@ -1477,20 +3195,7 @@ fn eval_assign_owned(
                     paths[pi],
                     0,
                     scoped fn(cur_val: Value) -> Result[(), EvalError] waits {
-                        let _ = eval_expr(
-                            prog,
-                            rhs,
-                            cur_val,
-                            env,
-                            mut st,
-                            scoped fn(
-                                mut st: EvalState,
-                                take v: Value,
-                            ) -> Result[Flow, EvalError] waits {
-                                first_val = Some(take v)
-                                Ok(FlowBreak("__internal_upd__"))
-                            },
-                        )?
+                        first_val = eval_single_opt(prog, rhs, cur_val, env, mut st)?
                         Ok(())
                     },
                 )?
@@ -1509,6 +3214,16 @@ fn eval_assign_owned(
             emit(mut st, take doc)
         },
         AssignAdd => {
+            if prog.single[rhs] {
+                let Some(take rv) = eval_single_opt(prog, rhs, input, env, mut st)? else {
+                    return Ok(FlowNext)
+                }
+                let mut base_doc = take input
+                for pi in 0u64 .. list.len(paths) {
+                    add_at_path_mut(mut base_doc, paths[pi], rv)?
+                }
+                return emit(mut st, take base_doc)
+            }
             let rvals = eval_collect(prog, rhs, input, env, mut st)?
             let rn = list.len(rvals)
             if rn == 0 {
@@ -1535,17 +3250,39 @@ fn eval_assign_owned(
             Ok(FlowNext)
         },
         _ => {
-            let rvals = eval_collect(prog, rhs, input, env, mut st)?
-            let rn = list.len(rvals)
-            if rn == 0 {
-                return Ok(FlowNext)
-            }
             let bin = match op {
                 AssignSub => OpSub,
                 AssignMul => OpMul,
                 AssignDiv => OpDiv,
                 AssignMod => OpMod,
                 _ => OpAlt,
+            }
+            if prog.single[rhs] {
+                let Some(take rv) = eval_single_opt(prog, rhs, input, env, mut st)? else {
+                    return Ok(FlowNext)
+                }
+                let mut base_doc = take input
+                for pi in 0u64 .. list.len(paths) {
+                    let mut next_v: Option[Value] = None
+                    with_getpath_from(
+                        base_doc,
+                        paths[pi],
+                        0,
+                        scoped fn(cur_val: Value) -> Result[(), EvalError] waits {
+                            next_v = Some(eval_binop_values(bin, cur_val, rv)?)
+                            Ok(())
+                        },
+                    )?
+                    if let Some(take nv) = take next_v {
+                        setpath_mut(mut base_doc, paths[pi], take nv)?
+                    }
+                }
+                return emit(mut st, take base_doc)
+            }
+            let rvals = eval_collect(prog, rhs, input, env, mut st)?
+            let rn = list.len(rvals)
+            if rn == 0 {
+                return Ok(FlowNext)
             }
             let mut base_doc = take input
             for ri in 0u64 .. rn {
@@ -2163,6 +3900,25 @@ fn eval_expr_step(
                     },
                 }
             }
+            if is_static_access(prog, base) {
+                return match eval_static_access_opt(prog, expr_id, input)? {
+                    Some(take fv) => Ok(StepDone(emit(mut st, take fv)?)),
+                    None => Ok(StepDone(FlowNext)),
+                }
+            }
+            if is_direct_access(prog, base) {
+                let fl = with_direct_access(
+                    prog,
+                    expr_id,
+                    input,
+                    env,
+                    mut st,
+                    scoped fn(mut st: EvalState, v: Value) -> Result[Flow, EvalError] waits {
+                        emit(mut st, val_clone(v))
+                    },
+                )?
+                return Ok(StepDone(take fl))
+            }
             let fl = eval_expr(
                 prog,
                 base,
@@ -2185,6 +3941,63 @@ fn eval_expr_step(
             Ok(StepDone(take fl))
         },
         EIndex(base, idx_e, opt) => {
+            if is_static_access(prog, expr_id) {
+                return match eval_static_access_opt(prog, expr_id, input)? {
+                    Some(take fv) => Ok(StepDone(emit(mut st, take fv)?)),
+                    None => Ok(StepDone(FlowNext)),
+                }
+            }
+            if prog.single[idx_e] {
+                if is_direct_access(prog, base) {
+                    let fl = with_direct_access(
+                        prog,
+                        expr_id,
+                        input,
+                        env,
+                        mut st,
+                        scoped fn(mut st: EvalState, v: Value) -> Result[Flow, EvalError] waits {
+                            emit(mut st, val_clone(v))
+                        },
+                    )?
+                    return Ok(StepDone(take fl))
+                }
+                let Some(take iv) = eval_single_opt(prog, idx_e, input, env, mut st)? else {
+                    let fl = eval_expr(
+                        prog,
+                        base,
+                        input,
+                        env,
+                        mut st,
+                        scoped fn(
+                            mut _st: EvalState,
+                            take _bv: Value,
+                        ) -> Result[Flow, EvalError] waits {
+                            Ok(FlowNext)
+                        },
+                    )?
+                    return Ok(StepDone(take fl))
+                }
+                let fl = eval_expr(
+                    prog,
+                    base,
+                    input,
+                    env,
+                    mut st,
+                    scoped fn(mut st: EvalState, take bv: Value) -> Result[Flow, EvalError] waits {
+                        match val_index_dynamic(bv, iv) {
+                            Ok(take fv) => emit(mut st, take fv),
+                            Error(take e) => {
+                                if opt {
+                                    Ok(FlowNext)
+                                } else {
+                                    Error(take e)
+                                }
+                            },
+                        }
+                    },
+                )?
+                return Ok(StepDone(take fl))
+            }
             let idx_vals = eval_collect(prog, idx_e, input, env, mut st)?
             if let EIdentity = view prog.exprs[base] {
                 for i in 0u64 .. list.len(idx_vals) {
@@ -2232,6 +4045,97 @@ fn eval_expr_step(
             Ok(StepDone(take fl))
         },
         ESlice(base, s_opt, e_opt, opt) => {
+            let s_single = match s_opt {
+                Some(se) => prog.single[se],
+                None => true,
+            }
+            let e_single = match e_opt {
+                Some(ee) => prog.single[ee],
+                None => true,
+            }
+            if s_single && e_single {
+                let sv_opt = match s_opt {
+                    Some(se) => eval_single_opt(prog, se, input, env, mut st)?,
+                    None => Some(Null),
+                }
+                let ev_opt = match e_opt {
+                    Some(ee) => eval_single_opt(prog, ee, input, env, mut st)?,
+                    None => Some(Null),
+                }
+                let (Some(take sv), Some(take ev)) = (take sv_opt, take ev_opt) else {
+                    if let EIdentity = view prog.exprs[base] {
+                        return Ok(StepDone(FlowNext))
+                    }
+                    let fl = eval_expr(
+                        prog,
+                        base,
+                        input,
+                        env,
+                        mut st,
+                        scoped fn(
+                            mut _st: EvalState,
+                            take _bv: Value,
+                        ) -> Result[Flow, EvalError] waits {
+                            Ok(FlowNext)
+                        },
+                    )?
+                    return Ok(StepDone(take fl))
+                }
+                if let EIdentity = view prog.exprs[base] {
+                    return match val_slice(input, sv, ev) {
+                        Ok(take rv) => Ok(StepDone(emit(mut st, take rv)?)),
+                        Error(take e) => {
+                            if opt {
+                                Ok(StepDone(FlowNext))
+                            } else {
+                                Error(take e)
+                            }
+                        },
+                    }
+                }
+                if is_direct_access(prog, base) {
+                    let fl = with_direct_access(
+                        prog,
+                        base,
+                        input,
+                        env,
+                        mut st,
+                        scoped fn(mut st: EvalState, bv: Value) -> Result[Flow, EvalError] waits {
+                            match val_slice(bv, sv, ev) {
+                                Ok(take rv) => emit(mut st, take rv),
+                                Error(take e) => {
+                                    if opt {
+                                        Ok(FlowNext)
+                                    } else {
+                                        Error(take e)
+                                    }
+                                },
+                            }
+                        },
+                    )?
+                    return Ok(StepDone(take fl))
+                }
+                let fl = eval_expr(
+                    prog,
+                    base,
+                    input,
+                    env,
+                    mut st,
+                    scoped fn(mut st: EvalState, take bv: Value) -> Result[Flow, EvalError] waits {
+                        match val_slice(bv, sv, ev) {
+                            Ok(take rv) => emit(mut st, take rv),
+                            Error(take e) => {
+                                if opt {
+                                    Ok(FlowNext)
+                                } else {
+                                    Error(take e)
+                                }
+                            },
+                        }
+                    },
+                )?
+                return Ok(StepDone(take fl))
+            }
             let svals = match s_opt {
                 Some(se) => eval_collect(prog, se, input, env, mut st)?,
                 None => [Null],
@@ -2320,6 +4224,47 @@ fn eval_expr_step(
                         }
                     },
                 }
+            }
+            if is_direct_access(prog, base) {
+                let fl = with_direct_access(
+                    prog,
+                    base,
+                    input,
+                    env,
+                    mut st,
+                    scoped fn(mut st: EvalState, bv: Value) -> Result[Flow, EvalError] waits {
+                        match bv {
+                            Arr(xs) => {
+                                for i in 0u64 .. list.len(xs) {
+                                    let fl = emit(mut st, val_clone(xs[i]))?
+                                    if fl != FlowNext {
+                                        return Ok(fl)
+                                    }
+                                }
+                                Ok(FlowNext)
+                            },
+                            Obj(o) => {
+                                for i in 0u64 .. list.len(o.entries) {
+                                    let fl = emit(mut st, val_clone(o.entries[i].val))?
+                                    if fl != FlowNext {
+                                        return Ok(fl)
+                                    }
+                                }
+                                Ok(FlowNext)
+                            },
+                            _ => {
+                                if opt {
+                                    Ok(FlowNext)
+                                } else {
+                                    Error(runtime_err(
+                                        "Cannot iterate over \(val_type_name(bv)) (\(val_preview(bv)))",
+                                    ))
+                                }
+                            },
+                        }
+                    },
+                )?
+                return Ok(StepDone(take fl))
             }
             let fl = eval_expr(
                 prog,
