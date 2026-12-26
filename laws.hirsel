@@ -693,7 +693,7 @@ fn incremental_frames_survive_compaction_and_escapes() {
         let mut padded: Bytes = clone(b"prev")
         list.append(mut padded, b)
         for step in 1u64 .. n + 1 {
-            let mut cursor = frame_cursor()
+            let mut cursor = std.json.frame_cursor()
             let mut end = step
             let mut first = true
             loop {
@@ -715,8 +715,14 @@ fn incremental_frames_survive_compaction_and_escapes() {
                 let want = scalar_frame(list.slice(b, 0, end), 0, eof)
                 match (got, want) {
                     (FrameValue(a, z), FrameValue(lo, hi)) => {
-                        if a != skip + lo || z != skip + hi || cursor.scanned != 0 {
+                        if a != skip + lo || z != skip + hi {
                             fail("frame bounds at step \(step)")
+                        }
+                        let FrameValue(
+                            0,
+                            2,
+                        ) = resume_json_frame(b"[]{}", 0, true, mut cursor) else {
+                            fail("cursor did not reset")
                         }
                         break
                     },
@@ -1104,4 +1110,106 @@ fn indexed_deletions_follow_insertion_order() {
     }
     obj_set(mut obj, "k0", Bool(true))
     assert(obj_find(obj, "k0") == Some(0))
+}
+
+@test
+fn nested_value_arguments_restore_caller_frames() waits {
+    expect_eq(
+        "def plus($x; $y): $x + $y; def sum($n): if $n == 0 then . else plus($n; sum($n-1)) end; 9 | sum(2000)",
+        "null",
+        ["2001009"],
+    )
+    expect_eq(
+        "def both($n): $n, $n+1; def pair($a; $b): [$a,$b,.]; 7 | (pair(both(1); both(3)), .)",
+        "null",
+        ["[1,3,7]", "[1,4,7]", "[2,3,7]", "[2,4,7]", "7"],
+    )
+    expect_eq(
+        "def no: empty; def g($x): $x; def h($x): g(g($x)); [g(no), h(4), try g(error(\"bad\")) catch .]",
+        "0",
+        ["[4,\"bad\"]"],
+    )
+    expect_eq(
+        "def f($m; $n): if $m == 0 then $n+1 elif $n == 0 then f($m-1; 1) else f($m-1; f($m; $n-1)) end; f(3; .)",
+        "7",
+        ["1021"],
+    )
+}
+
+fn compare_projected_output(filter: String, data: String, fmt: FormatOptions, join: bool) waits {
+    let Ok(p) = compile(filter) else {
+        fail("bad projection query")
+    }
+    let Some(take fast) = projector(p, input_plan(p), fmt, join) else {
+        fail("no projection for \(filter)")
+    }
+    let mut proj = take fast
+    let mut out: Bytes = clone(b"prefix")
+    let Some(
+        Evaluated(count, truthy),
+    ) = project_json(string.as_bytes(data), mut proj, mut out) else {
+        fail("unexpected fallback on \(data)")
+    }
+    let Ok(input) = parse_json(data) else {
+        fail("invalid fixture")
+    }
+    let Ok(vals) = eval(p, input) else {
+        fail("reference evaluation")
+    }
+    let mut expected: Bytes = clone(b"prefix")
+    for i in 0u64 .. list.len(vals) {
+        write_output_value(mut expected, vals[i], fmt)
+        if !join {
+            list.push(mut expected, b'\n')
+        }
+    }
+    assert(out == expected && count == list.len(vals))
+    if count > 0 {
+        assert(val_truthy(vals[count - 1]) == truthy)
+    }
+}
+
+@test
+fn projection_spans_follow_jq_values_and_output_modes() waits {
+    let rows =
+        "[{\"x\":\"🙂\",\"k\":1,\"z\":[{},3]},{\"k\":2,\"x\":\"\\u0061\\n\"},{\"x\":0,\"k\":1,\"\\u006b\":0},{\"x\":3.000,\"k\":4},{\"k\":\"s\",\"x\":false},{},{\"k\":3}]"
+    for ascii in [false, true] {
+        let mut fmt = compact_format_options()
+        fmt.ascii = ascii
+        fmt.raw = true
+        for join in [false, true] {
+            compare_projected_output(".x", "{\"x\":1,\"\\u0078\":\"hello\"}", fmt, join)
+            compare_projected_output("select(.k > 0) | {x,k}", "{\"k\":0}", fmt, join)
+            compare_projected_output(".[] | select(.k >= 1) | .x", rows, fmt, join)
+            compare_projected_output(".[] | select(.k != null) | {y:.x,k}", rows, fmt, join)
+            compare_projected_output(".[] | .x", "[]", fmt, join)
+        }
+    }
+}
+
+@test
+fn projection_rolls_back_before_reporting_parse_errors() waits {
+    let Ok(p) = compile(".[] | select(.k > 0) | .x") else {
+        fail("query")
+    }
+    let plan = input_plan(p)
+    let mut fast = projector(p, plan, compact_format_options(), false)
+    let Some(_) = view fast else {
+        fail("missing projection")
+    }
+    for bad in ["[1,]", "01", "1e", "tru", "\"\\q\"", "\"\\u00fg\"", "{\"z\":}"] {
+        let data = "[{\"k\":1,\"x\":42},{\"k\":0,\"skip\":\(bad)}]"
+        let Error(expected) = parse_json(data) else {
+            fail("malformed fixture")
+        }
+        let mut cursor = empty_input()
+        cursor.buf = clone(string.as_bytes(data))
+        cursor.active = true
+        cursor.eof = true
+        let mut out: Bytes = clone(b"previous")
+        let Error(RuntimeErr(Str(msg))) = command_output(mut cursor, plan, mut fast, mut out) else {
+            fail("accepted \(bad)")
+        }
+        assert(msg == expected && out == b"previous")
+    }
 }

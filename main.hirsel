@@ -500,10 +500,23 @@ pub fn main(
         } else {
             hjq.input_plan(prog)
         }
+        let mut fast = if cfg.raw_output0 {
+            None
+        } else {
+            hjq.projector(prog, plan, cfg.fmt, cfg.join_output)
+        }
         while !stats.halted {
-            match hjq.command_record(mut st.cursor, plan) {
+            list.clear(mut scratch)
+            match hjq.command_output(mut st.cursor, plan, mut fast, mut scratch) {
+                Ok(Some(hjq.Evaluated(count, truthy))) => {
+                    if count > 0 {
+                        stats.output_count += count
+                        stats.last_truthy = truthy
+                        write_out_bytes(mut writer, scratch)?
+                    }
+                },
                 Ok(
-                    Some(take val),
+                    Some(hjq.ToEvaluate(take val)),
                 ) => run_one_value(
                     prog,
                     take val,

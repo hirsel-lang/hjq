@@ -246,6 +246,62 @@ pub fn getpath_val(root: Value, path: List[Value]) -> Result[Value, EvalError] {
     getpath_borrow(root, path, 0)
 }
 
+fn set_index(x: f64) -> Result[i64, EvalError] {
+    if float.is_nan(x) {
+        return Error(runtime_err("Cannot set array element at NaN index"))
+    }
+    if !float.is_finite(x) {
+        return Error(runtime_err("Cannot set array element at non-finite index"))
+    }
+    match f64_to_i64(float.floor(x)) {
+        Ok(v) => Ok(v),
+        Error(_) => return Error(runtime_err("Array index out of range")),
+    }
+}
+
+fn new_path(path: List[Value], start: u64, take new_val: Value) -> Result[Value, EvalError] {
+    let mut at = start
+    while at < list.len(path) {
+        match view path[at] {
+            Str(_) => {},
+            Num(x, _) => {
+                let i = set_index(x)?
+                if i < 0 {
+                    return Error(runtime_err("Out of bounds negative array index"))
+                }
+                if i > 100000000 {
+                    return Error(runtime_err("Array index too large"))
+                }
+            },
+            _ => break,
+        }
+        at += 1
+    }
+    let mut child = Null
+    setpath_mut_rec(mut child, path, at, take new_val)?
+    while at > start {
+        at -= 1
+        match view path[at] {
+            Str(k) => {
+                let mut o = obj_empty()
+                obj_set(mut o, clone(k), take child)
+                child = object(take o)
+            },
+            Num(x, _) => {
+                let i: u64 = int.narrow(set_index(x)?)
+                let mut xs: List[Value] = list.with_capacity(i + 1)
+                for _ in 0u64 .. i {
+                    list.push(mut xs, Null)
+                }
+                list.push(mut xs, take child)
+                child = array(take xs)
+            },
+            _ => fail("expected field or array index"),
+        }
+    }
+    Ok(take child)
+}
+
 fn setpath_mut_rec(
     mut root: Value,
     path: List[Value],
@@ -260,11 +316,7 @@ fn setpath_mut_rec(
     match view path[idx] {
         Str(k) => match view root {
             Null => {
-                let mut child = Null
-                setpath_mut_rec(mut child, path, idx + 1, take new_val)?
-                let mut o = obj_empty()
-                obj_set(mut o, clone(k), take child)
-                root = object(take o)
+                root = new_path(path, idx, take new_val)?
                 Ok(())
             },
             Obj(_) => {
@@ -312,33 +364,10 @@ fn setpath_mut_rec(
             )),
         },
         Num(x, _) => {
-            if float.is_nan(x) {
-                return Error(runtime_err("Cannot set array element at NaN index"))
-            }
-            if !float.is_finite(x) {
-                return Error(runtime_err("Cannot set array element at non-finite index"))
-            }
-            let raw_i = match f64_to_i64(float.floor(x)) {
-                Ok(v) => v,
-                Error(_) => return Error(runtime_err("Array index out of range")),
-            }
+            let raw_i = set_index(x)?
             match view root {
                 Null => {
-                    if raw_i < 0 {
-                        return Error(runtime_err("Out of bounds negative array index"))
-                    }
-                    let ui: u64 = int.narrow(raw_i)
-                    if ui > 100000000 {
-                        return Error(runtime_err("Array index too large"))
-                    }
-                    let mut arr: List[Value] = list.with_capacity(ui + 1)
-                    for _ in 0u64 .. ui {
-                        list.push(mut arr, Null)
-                    }
-                    let mut child = Null
-                    setpath_mut_rec(mut child, path, idx + 1, take new_val)?
-                    list.push(mut arr, take child)
-                    root = array(take arr)
+                    root = new_path(path, idx, take new_val)?
                     Ok(())
                 },
                 Arr(_) => {

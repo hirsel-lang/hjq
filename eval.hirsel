@@ -299,6 +299,16 @@ fn eval_bind_rhs(
     res
 }
 
+fn variable(st: EvalState, env: EnvRef, name: String) -> Result[Value, EvalError] {
+    if name == "ENV" {
+        return Ok(object(obj_empty()))
+    }
+    match env_lookup_var(st, env, name) {
+        Some(take v) => Ok(take v),
+        None => Error(runtime_err("$\(name) is not defined")),
+    }
+}
+
 fn eval_single_opt(
     prog: Program,
     expr_id: u64,
@@ -308,6 +318,7 @@ fn eval_single_opt(
 ) -> Result[Option[Value], EvalError] waits {
     match view prog.exprs[expr_id] {
         EIdentity => return Ok(Some(val_clone(input))),
+        EVar(name) => return Ok(Some(variable(st, env, name)?)),
         ELitNull => return Ok(Some(Null)),
         ELitBool(b) => return Ok(Some(Bool(b))),
         ELitNum(n, text) => return Ok(Some(Num(n, clone(text)))),
@@ -1745,7 +1756,18 @@ pub fn eval_expr_owned(
     }
 }
 
-type TailStep = StepDone(Flow) | StepJump(u64, EnvRef, Option[Value]) | StepFork(u64, u64)
+type TailStep =
+    StepDone(Flow)
+    | StepJump(u64, EnvRef, Option[Value])
+    | StepFork(u64, u64)
+    | StepArgument(u64, List[Value])
+
+type ArgumentFrame {
+    caller: Alternative,
+    pending: u64,
+    prefix: List[Value],
+    results: List[Value],
+}
 
 type Alternative {
     expr: u64,
@@ -1790,23 +1812,81 @@ fn eval_expr_loop(
     let mut cur_env = env
     let mut cur_owned: Option[Value] = None
     let mut pending: List[Alternative] = list.new()
+    let mut calls: List[ArgumentFrame] = list.new()
+    let mut resumed: Option[ArgumentFrame] = None
     loop {
         let n = list.len(pending)
-        let vars = if n == 0 {
-            entry_vars
+        let depth = list.len(calls)
+        let base = if depth == 0 {
+            0u64
         } else {
-            pending[n - 1].vars
+            calls[depth - 1].pending
         }
-        let funcs = if n == 0 {
-            entry_funcs
+        let (vars, funcs) = if n > base {
+            (pending[n - 1].vars, pending[n - 1].funcs)
+        } else if depth > 0 {
+            (calls[depth - 1].caller.vars, calls[depth - 1].caller.funcs)
         } else {
-            pending[n - 1].funcs
+            (entry_vars, entry_funcs)
         }
-        let step = match view cur_owned {
-            Some(ov) => eval_expr_step(prog, cur_expr, ov, cur_env, vars, funcs, mut st, emit)?,
-            None => eval_expr_step(prog, cur_expr, input, cur_env, vars, funcs, mut st, emit)?,
+        let current = match view cur_owned {
+            Some(ov) => view ov,
+            None => view input,
+        }
+        let step = if depth == 0 {
+            eval_expr_step(
+                prog,
+                cur_expr,
+                current,
+                cur_env,
+                vars,
+                funcs,
+                mut st,
+                mut resumed,
+                emit,
+            )?
+        } else {
+            eval_expr_step(
+                prog,
+                cur_expr,
+                current,
+                cur_env,
+                vars,
+                funcs,
+                mut st,
+                mut resumed,
+                scoped fn(mut _st: EvalState, take v: Value) -> Result[Flow, EvalError] waits {
+                    list.push(mut calls[depth - 1].results, take v)
+                    Ok(FlowNext)
+                },
+            )?
         }
         match take step {
+            StepArgument(arg, take prefix) => {
+                if depth + st.depth > 16384 {
+                    return Error(runtime_err("Maximum recursion depth exceeded"))
+                }
+                let saved = match view cur_owned {
+                    Some(v) => Some(val_clone(v)),
+                    None => None,
+                }
+                list.push(
+                    mut calls,
+                    ArgumentFrame(
+                        caller: Alternative(
+                            expr: cur_expr,
+                            env: cur_env,
+                            vars: list.len(st.vars),
+                            funcs: list.len(st.funcs),
+                            owned: take saved,
+                        ),
+                        pending: n,
+                        prefix: take prefix,
+                        results: list.new(),
+                    ),
+                )
+                cur_expr = arg
+            },
             StepFork(lhs, rhs) => {
                 let saved = match view cur_owned {
                     Some(v) => Some(val_clone(v)),
@@ -1825,6 +1905,19 @@ fn eval_expr_loop(
                 cur_expr = lhs
             },
             StepDone(FlowNext) => {
+                if n == base && depth > 0 {
+                    let Some(take call) = list.pop(mut calls) else {
+                        fail("missing argument frame")
+                    }
+                    let mut frame = take call
+                    list.truncate(mut st.vars, frame.caller.vars)
+                    list.truncate(mut st.funcs, frame.caller.funcs)
+                    cur_expr = frame.caller.expr
+                    cur_env = frame.caller.env
+                    cur_owned = replace(mut frame.caller.owned, None)
+                    resumed = Some(take frame)
+                    continue
+                }
                 let Some(take alt) = list.pop(mut pending) else {
                     return Ok(FlowNext)
                 }
@@ -1855,6 +1948,7 @@ fn eval_expr_step(
     entry_vars: u64,
     entry_funcs: u64,
     mut st: EvalState,
+    mut resumed: Option[ArgumentFrame],
     emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits,
 ) -> Result[TailStep, EvalError] waits {
     match view prog.exprs[expr_id] {
@@ -1873,13 +1967,8 @@ fn eval_expr_step(
             Ok(StepDone(take fl))
         },
         EVar(name) => {
-            if name == "ENV" {
-                return Ok(StepDone(emit(mut st, object(obj_empty()))?))
-            }
-            match env_lookup_var(st, env, name) {
-                Some(take v) => Ok(StepDone(emit(mut st, take v)?)),
-                None => Error(runtime_err("$\(name) is not defined")),
-            }
+            let v = variable(st, env, name)?
+            Ok(StepDone(emit(mut st, take v)?))
         },
         ELoc(line) => {
             let mut o = obj_empty()
@@ -2549,9 +2638,38 @@ fn eval_expr_step(
                     }
                 }
                 if all_val_params {
-                    let mut single_vals: List[Value] = list.with_capacity(arity)
-                    for i in 0u64 .. arity {
-                        let mut vs = eval_collect(prog, args[i], input, env, mut st)?
+                    let mut ready: Option[List[Value]] = None
+                    let mut single_vals = match replace(mut resumed, None) {
+                        Some(take saved) => {
+                            let mut frame = take saved
+                            ready = Some(replace(mut frame.results, list.new()))
+                            replace(mut frame.prefix, list.new())
+                        },
+                        None => list.with_capacity(arity),
+                    }
+                    for i in list.len(single_vals) .. arity {
+                        if prog.single[args[i]] {
+                            let Some(
+                                take arg,
+                            ) = eval_single_opt(prog, args[i], input, env, mut st)? else {
+                                return Ok(StepDone(FlowNext))
+                            }
+                            list.push(mut single_vals, take arg)
+                            continue
+                        }
+                        let mut vs = match replace(mut ready, None) {
+                            Some(take values) => take values,
+                            None => {
+                                if let ECall(inner, params) = view prog.exprs[args[i]] {
+                                    if let Some(
+                                        _,
+                                    ) = env_lookup_func(st, env, inner, list.len(params)) {
+                                        return Ok(StepArgument(args[i], take single_vals))
+                                    }
+                                }
+                                eval_collect(prog, args[i], input, env, mut st)?
+                            },
+                        }
                         let vn = list.len(vs)
                         if vn == 0 {
                             return Ok(StepDone(FlowNext))

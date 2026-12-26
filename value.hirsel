@@ -338,6 +338,9 @@ pub fn val_cmp_checked_at(a: Value, b: Value, depth: u64) -> Result[Order, Strin
 }
 
 fn array_cmp(xs: List[Value], ys: List[Value], depth: u64) -> Result[Order, String] {
+    if depth > MAX_VALUE_DEPTH {
+        return Error("Comparison too deep")
+    }
     let nx = list.len(xs)
     let ny = list.len(ys)
     let m = if nx < ny {
@@ -346,7 +349,10 @@ fn array_cmp(xs: List[Value], ys: List[Value], depth: u64) -> Result[Order, Stri
         ny
     }
     for i in 0u64 .. m {
-        let c = val_cmp_depth(xs[i], ys[i], depth + 1)?
+        let c = match (view xs[i], view ys[i]) {
+            (Arr(a), Arr(b)) => array_cmp(a, b, depth + 1)?,
+            _ => val_cmp_depth(xs[i], ys[i], depth + 1)?,
+        }
         if c != Equal {
             return Ok(c)
         }

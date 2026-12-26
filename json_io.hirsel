@@ -29,7 +29,7 @@ pub fn compact_format_options() -> FormatOptions noalloc {
     )
 }
 
-pub type FrameStatus = FrameValue(u64, u64) | FrameEmpty | FrameNeedMore | FrameError(String)
+pub type FrameStatus = FrameValue(u64, u64) | FrameEmpty | FrameNeedMore
 
 fn is_ws(b: u8) -> bool noalloc {
     b == b' ' || b == b'\t' || b == b'\n' || b == b'\r'
@@ -71,71 +71,8 @@ fn skip_json_ws(buf: Bytes, start: u64) -> u64 noalloc {
     i
 }
 
-fn scan_frame_string(buf: Bytes, mut i: u64) -> bool noalloc {
-    let n = list.len(buf)
-    while i < n {
-        if n - i >= 32 {
-            let v: Simd[u8, 32] = list.lanes(buf, i)
-            let mask = simd.bitmask(simd.eq(v, simd.splat(b'"')) | simd.eq(v, simd.splat(b'\\')))
-            if mask == 0 {
-                i += 32
-                continue
-            }
-            i += int.widen(int.trailing_zeros(mask))
-        }
-        let c = buf[i]
-        if c == b'"' {
-            i += 1
-            return true
-        }
-        i += if c == b'\\' {
-            2
-        } else {
-            1
-        }
-    }
-    false
-}
-
-fn next_structure(buf: Bytes, start: u64) -> u64 noalloc {
-    let n = list.len(buf)
-    let mut i = start
-    while n - i >= 32 {
-        let v: Simd[u8, 32] = list.lanes(buf, i)
-        let folded = v | simd.splat(0x20)
-        let mask = simd.bitmask(
-            simd.eq(v, simd.splat(b'"'))
-                | simd.eq(folded, simd.splat(b'{'))
-                | simd.eq(folded, simd.splat(b'}')),
-        )
-        if mask != 0 {
-            return i + int.widen(int.trailing_zeros(mask))
-        }
-        i += 32
-    }
-    while i < n {
-        let c = buf[i]
-        if c == b'"' || c == b'{' || c == b'[' || c == b'}' || c == b']' {
-            break
-        }
-        i += 1
-    }
-    i
-}
-
-pub type FrameCursor: plain {
-    lo: u64,
-    scanned: u64,
-    depth: u64,
-    quoted: bool,
-}
-
-pub fn frame_cursor() -> FrameCursor noalloc {
-    FrameCursor(lo: 0, scanned: 0, depth: 0, quoted: false)
-}
-
 pub fn find_next_json_value(buf: Bytes, start: u64, eof: bool) -> FrameStatus noalloc {
-    let mut frame = frame_cursor()
+    let mut frame = std.json.frame_cursor()
     resume_json_frame(buf, start, eof, mut frame)
 }
 
@@ -143,68 +80,12 @@ pub fn resume_json_frame(
     buf: Bytes,
     start: u64,
     eof: bool,
-    mut frame: FrameCursor,
+    mut frame: std.json.FrameCursor,
 ) -> FrameStatus noalloc {
-    let n = list.len(buf)
-    let mut i = start + frame.scanned
-    if frame.scanned == 0 {
-        i = skip_json_ws(buf, start)
-        if i >= n {
-            return FrameEmpty
-        }
-        frame.lo = i - start
-        let first = buf[i]
-        if first == b'{' || first == b'[' {
-            frame.depth = 1
-            i += 1
-        } else if first == b'"' {
-            frame.quoted = true
-            i += 1
-        }
-    }
-    let lo = start + frame.lo
-    if frame.depth == 0 && !frame.quoted {
-        while i < n && !is_delim(buf[i]) {
-            i += 1
-        }
-        if i < n {
-            frame = frame_cursor()
-            return FrameValue(lo, i)
-        }
-    } else {
-        while i < n {
-            if frame.quoted {
-                if !scan_frame_string(buf, mut i) {
-                    break
-                }
-                frame.quoted = false
-            } else {
-                i = next_structure(buf, i)
-                if i == n {
-                    break
-                }
-                let c = buf[i]
-                i += 1
-                if c == b'"' {
-                    frame.quoted = true
-                } else if c == b'{' || c == b'[' {
-                    frame.depth += 1
-                } else {
-                    frame.depth -= 1
-                }
-            }
-            if frame.depth == 0 {
-                frame = frame_cursor()
-                return FrameValue(lo, i)
-            }
-        }
-    }
-    if eof {
-        frame = frame_cursor()
-        FrameValue(lo, n)
-    } else {
-        frame.scanned = i - start
-        FrameNeedMore
+    match std.json.next_frame(buf, start, eof, mut frame) {
+        std.json.FrameEmpty => FrameEmpty,
+        std.json.FrameNeedMore => FrameNeedMore,
+        std.json.FrameValue(span) => FrameValue(span.start, span.end),
     }
 }
 
@@ -584,79 +465,105 @@ fn parse_json_number(raw: Bytes, mut at: u64) -> Result[Value, String] {
 
 const JSON_MAX_DEPTH: u64 = 10000
 
-fn parse_json_value_depth(raw: Bytes, mut at: u64, depth: u64) -> Result[Value, String] {
-    let n = list.len(raw)
+type JsonParent = InArray(List[Value]) | InObject(ObjData, String)
+
+fn parse_member_name(raw: Bytes, mut at: u64) -> Result[String, String] {
     at = skip_json_ws(raw, at)
-    if at >= n {
-        return Error("Unexpected end of JSON input")
+    if at >= list.len(raw) || raw[at] != b'"' {
+        return Error("Expected string key in JSON object")
     }
+    let key = parse_json_string(raw, mut at)?
+    at = skip_json_ws(raw, at)
+    if at >= list.len(raw) || raw[at] != b':' {
+        return Error("Expected ':' after object key")
+    }
+    at += 1
+    Ok(take key)
+}
+
+fn parse_json_value(raw: Bytes, mut at: u64) -> Result[Value, String] {
+    let n = list.len(raw)
+    let mut parents: List[JsonParent] = list.new()
+    loop {
+        at = skip_json_ws(raw, at)
+        if at >= n {
+            return Error("Unexpected end of JSON input")
+        }
+        let c = raw[at]
+        let mut v = if c == b'[' || c == b'{' {
+            if list.len(parents) >= JSON_MAX_DEPTH {
+                return Error("Exceeds depth limit for parsing")
+            }
+            at = skip_json_ws(raw, at + 1)
+            if c == b'[' {
+                if at >= n || raw[at] != b']' {
+                    list.push(mut parents, InArray(list.new()))
+                    continue
+                }
+                at += 1
+                array(list.new())
+            } else {
+                if at >= n || raw[at] != b'}' {
+                    let k = parse_member_name(raw, mut at)?
+                    list.push(mut parents, InObject(obj_empty(), take k))
+                    continue
+                }
+                at += 1
+                object(obj_empty())
+            }
+        } else {
+            parse_json_scalar(raw, mut at)?
+        }
+        loop {
+            let Some(take parent) = list.pop(mut parents) else {
+                return Ok(take v)
+            }
+            at = skip_json_ws(raw, at)
+            match take parent {
+                InArray(take xs) => {
+                    let mut items = take xs
+                    list.push(mut items, take v)
+                    if at >= n {
+                        return Error("Unfinished JSON array at EOF")
+                    }
+                    if raw[at] == b',' {
+                        at += 1
+                        list.push(mut parents, InArray(take items))
+                        break
+                    }
+                    if raw[at] != b']' {
+                        return Error("Expected ',' or ']' in JSON array")
+                    }
+                    v = array(take items)
+                },
+                InObject(take o, take key) => {
+                    let mut obj = take o
+                    obj_set(mut obj, take key, take v)
+                    if at >= n {
+                        return Error("Unfinished JSON object at EOF")
+                    }
+                    if raw[at] == b',' {
+                        at += 1
+                        let k = parse_member_name(raw, mut at)?
+                        list.push(mut parents, InObject(take obj, take k))
+                        break
+                    }
+                    if raw[at] != b'}' {
+                        return Error("Expected ',' or '}' in JSON object")
+                    }
+                    v = object(take obj)
+                },
+            }
+            at += 1
+        }
+    }
+}
+
+fn parse_json_scalar(raw: Bytes, mut at: u64) -> Result[Value, String] {
     let c = raw[at]
-    if (c == b'[' || c == b'{') && depth >= JSON_MAX_DEPTH {
-        return Error("Exceeds depth limit for parsing")
-    }
     if c == b'"' {
         let s = parse_json_string(raw, mut at)?
         Ok(Str(take s))
-    } else if c == b'[' {
-        at += 1
-        let mut items: List[Value] = list.new()
-        at = skip_json_ws(raw, at)
-        if at < n && raw[at] == b']' {
-            at += 1
-            return Ok(array(take items))
-        }
-        loop {
-            let v = parse_json_value_depth(raw, mut at, depth + 1)?
-            list.push(mut items, take v)
-            at = skip_json_ws(raw, at)
-            if at >= n {
-                return Error("Unfinished JSON array at EOF")
-            }
-            if raw[at] == b',' {
-                at += 1
-            } else if raw[at] == b']' {
-                at += 1
-                break
-            } else {
-                return Error("Expected ',' or ']' in JSON array")
-            }
-        }
-        Ok(array(take items))
-    } else if c == b'{' {
-        at += 1
-        let mut obj = obj_empty()
-        at = skip_json_ws(raw, at)
-        if at < n && raw[at] == b'}' {
-            at += 1
-            return Ok(object(take obj))
-        }
-        loop {
-            at = skip_json_ws(raw, at)
-            if at >= n || raw[at] != b'"' {
-                return Error("Expected string key in JSON object")
-            }
-            let k = parse_json_string(raw, mut at)?
-            at = skip_json_ws(raw, at)
-            if at >= n || raw[at] != b':' {
-                return Error("Expected ':' after object key")
-            }
-            at += 1
-            let v = parse_json_value_depth(raw, mut at, depth + 1)?
-            obj_set(mut obj, take k, take v)
-            at = skip_json_ws(raw, at)
-            if at >= n {
-                return Error("Unfinished JSON object at EOF")
-            }
-            if raw[at] == b',' {
-                at += 1
-            } else if raw[at] == b'}' {
-                at += 1
-                break
-            } else {
-                return Error("Expected ',' or '}' in JSON object")
-            }
-        }
-        Ok(object(take obj))
     } else if c == b't' {
         if match_word(raw, at, "true") {
             at += 4
@@ -690,7 +597,7 @@ fn parse_json_value_depth(raw: Bytes, mut at: u64, depth: u64) -> Result[Value, 
 
 pub fn parse_json_one(raw: Bytes) -> Result[Value, String] {
     let mut at = 0u64
-    let v = parse_json_value_depth(raw, mut at, 0)?
+    let v = parse_json_value(raw, mut at)?
     let n = list.len(raw)
     at = skip_json_ws(raw, at)
     if at != n {
@@ -712,7 +619,7 @@ pub fn parse_json_stream_bytes(raw: Bytes) -> Result[List[Value], String] {
         if at >= n {
             break
         }
-        let v = parse_json_value_depth(raw, mut at, 0)?
+        let v = parse_json_value(raw, mut at)?
         list.push(mut out, take v)
     }
     Ok(take out)
