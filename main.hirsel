@@ -483,8 +483,9 @@ pub fn main(
     if cfg.null_input {
         run_one_value(prog, hjq.Null, env, mut st, cfg, mut scratch, mut writer, err, mut stats)?
     } else {
+        let plan = hjq.input_plan(prog)
         while !stats.halted {
-            match hjq.pull_input(mut st.cursor) {
+            match hjq.command_record(mut st.cursor, plan) {
                 Ok(
                     Some(take val),
                 ) => run_one_value(

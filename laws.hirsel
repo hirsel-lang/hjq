@@ -753,3 +753,72 @@ fn projected_members_and_cartesian_results() waits {
     expect_eq("[(1,2) - (3,4)]", "null", ["[-2,-1,-3,-2]"])
     expect_runtime_err("{a: .b + (1/0)}", "{}")
 }
+
+fn check_projection(filter: String, data: String, whole: bool) waits {
+    let Ok(p) = compile(filter) else {
+        fail("projection filter")
+    }
+    let plan = input_plan(p)
+    let full = match plan {
+        Whole => true,
+        _ => false
+    }
+    if full != whole {
+        fail("unexpected field demand for \(filter)")
+    }
+    let raw = string.as_bytes(data)
+    match (parse_json_one(raw), parse_for_plan(raw, plan)) {
+        (Ok(a), Ok(b)) => {
+            match (eval(p, a), eval(p, b)) {
+                (Ok(xs), Ok(ys)) => {
+                    if list.len(xs) != list.len(ys) {
+                        fail("projection count")
+                    }
+                    for i in 0u64 .. list.len(xs) {
+                        if format_compact(xs[i]) != format_compact(ys[i]) {
+                            fail("projection value")
+                        }
+                    }
+                },
+                (Error(RuntimeErr(x)), Error(RuntimeErr(y))) => assert(val_eq(x, y)),
+                _ => fail("projection evaluation"),
+            }
+        },
+        (Error(a), Error(b)) => assert(a == b),
+        _ => fail("projection parse"),
+    }
+}
+
+@test
+fn projected_record_fallbacks() waits {
+    let filters: List[
+        String,
+    ] = [
+        ".a.b?",
+        "select(.a != null) | {a, x: .n}",
+        "if .n then [.n,.a] else .other end",
+        ".a, (.n | tostring)",
+    ]
+    let records: List[
+        String,
+    ] = [
+        "{\"a\":{\"b\":1},\"\\u0061\":{\"b\":1.010},\"n\":4.00,\"z\":[0]}",
+        "{\"a\":1,\"bad\":[1,]}",
+        "{\"a\":-0.00,\"n\":1e9999,\"ignore\":NaN}",
+        "{\"a\":null,\"n\":false,\"ignore\":\"\\ud800\"}",
+        "true",
+        "null",
+        "[0,1]",
+    ]
+    for i in 0u64 .. list.len(filters) {
+        for j in 0u64 .. list.len(records) {
+            check_projection(filters[i], records[j], false)
+        }
+    }
+    check_projection(".[] | select(.a) | .n", "[{\"a\":2,\"n\":1.00},{\"n\":1}]", false)
+    check_projection(".[] | .x", "[{\"x\":3},1]", false)
+    check_projection("select(.a)", records[0], true)
+    check_projection(".a, .", records[0], true)
+    check_projection("def select(f): .; select(.n) | .a", records[0], true)
+    check_projection(".n = 0", records[0], true)
+}

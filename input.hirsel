@@ -161,7 +161,7 @@ fn input_string(b: Bytes) -> String {
     }
 }
 
-fn next_record(mut c: InputCursor) -> Result[Option[Value], EvalError] waits {
+fn next_record(mut c: InputCursor, plan: InputPlan) -> Result[Option[Value], EvalError] waits {
     let mut frame = frame_cursor()
     let mut scanned = 0u64
     loop {
@@ -185,7 +185,7 @@ fn next_record(mut c: InputCursor) -> Result[Option[Value], EvalError] waits {
         } else {
             match resume_json_frame(c.buf, c.pos, c.eof, mut frame) {
                 FrameValue(start, end) => {
-                    let result = parse_json_one(list.slice(c.buf, start, end))
+                    let result = parse_for_plan(list.slice(c.buf, start, end), plan)
                     c.lines += list.count_byte(c.buf, c.pos, end, b'\n')
                     c.pos = if end > start {
                         end
@@ -216,8 +216,15 @@ fn next_record(mut c: InputCursor) -> Result[Option[Value], EvalError] waits {
 }
 
 pub fn pull_input(mut c: InputCursor) -> Result[Option[Value], EvalError] waits {
+    command_record(mut c, Whole)
+}
+
+pub fn command_record(
+    mut c: InputCursor,
+    plan: InputPlan,
+) -> Result[Option[Value], EvalError] waits {
     if !c.slurp {
-        return next_record(mut c)
+        return next_record(mut c, plan)
     }
     c.slurp = false
     if c.raw {
@@ -236,7 +243,7 @@ pub fn pull_input(mut c: InputCursor) -> Result[Option[Value], EvalError] waits 
         return Ok(Some(Str(input_string(raw_buf))))
     }
     let mut all: List[Value] = list.new()
-    while let Some(take v) = next_record(mut c)? {
+    while let Some(take v) = next_record(mut c, Whole)? {
         list.push(mut all, take v)
     }
     Ok(Some(array(take all)))

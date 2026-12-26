@@ -1,0 +1,152 @@
+pub type InputPlan = Whole | Members(List[String]) | EachMembers(List[String])
+
+fn needs_fields(prog: Program, id: u64, mut keys: List[String]) -> bool {
+    match view prog.exprs[id] {
+        ELitNull | ELitBool(_) | ELitNum(_, _) | ELitStr(_) | EVar(_) | ELoc(_) => true,
+        EField(base, key, _) => {
+            if let EIdentity = view prog.exprs[base] {
+                for i in 0u64 .. list.len(keys) {
+                    if keys[i] == key {
+                        return true
+                    }
+                }
+                list.push(mut keys, clone(key))
+                return true
+            }
+            needs_fields(prog, base, mut keys)
+        },
+        EBin(_, a, b) | EComma(a, b) | EIndex(a, b, _) => {
+            needs_fields(prog, a, mut keys) && needs_fields(prog, b, mut keys)
+        },
+        EOpt(a) | ENeg(a) | EIter(a, _) | EArr(Some(a)) => needs_fields(prog, a, mut keys),
+        EArr(None) => true,
+        EObj(pairs) => {
+            for i in 0u64 .. list.len(pairs) {
+                if let KeyExpr(_) = view pairs[i].key {
+                    return false
+                }
+                if !needs_fields(prog, pairs[i].val, mut keys) {
+                    return false
+                }
+            }
+            true
+        },
+        EIf(cond, yes, elifs, Some(no)) => {
+            if !needs_fields(prog, cond, mut keys) || !needs_fields(prog, yes, mut keys) {
+                return false
+            }
+            for i in 0u64 .. list.len(elifs) {
+                if !needs_fields(prog, elifs[i].cond, mut keys)
+                    || !needs_fields(prog, elifs[i].then_br, mut keys) {
+                    return false
+                }
+            }
+            needs_fields(prog, no, mut keys)
+        },
+        EPipe(a, b) => {
+            match view prog.exprs[a] {
+                EIdentity => return needs_fields(prog, b, mut keys),
+                ECall(name, args) => {
+                    if name == "select" && list.len(args) == 1 {
+                        return needs_fields(prog, args[0], mut keys)
+                            && needs_fields(prog, b, mut keys)
+                    }
+                },
+                _ => {},
+            }
+            needs_fields(prog, a, mut keys)
+        },
+        _ => false,
+    }
+}
+
+pub fn input_plan(prog: Program) -> InputPlan {
+    let mut keys: List[String] = list.new()
+    if let EPipe(a, b) = view prog.exprs[prog.root] {
+        if let EIter(base, _) = view prog.exprs[a] {
+            if let EIdentity = view prog.exprs[base] {
+                if needs_fields(prog, b, mut keys) && list.len(keys) > 0 {
+                    return EachMembers(take keys)
+                }
+                return Whole
+            }
+        }
+    }
+    if needs_fields(prog, prog.root, mut keys) && list.len(keys) > 0 {
+        return Members(take keys)
+    }
+    Whole
+}
+
+fn read_members(
+    keys: List[String],
+    s: String,
+    mut cur: std.json.Cursor,
+) -> Result[Value, std.json.Error] {
+    let mut obj = obj_with_capacity(list.len(keys))
+    std.json.visit_object(
+        s,
+        mut cur,
+        scoped fn(
+            key: String,
+            text: String,
+            mut c: std.json.Cursor,
+        ) -> Result[std.json.VisitControl, std.json.Error] {
+            for i in 0u64 .. list.len(keys) {
+                if keys[i] == key {
+                    let span = std.json.read_raw_span(text, mut c)?
+                    let Ok(
+                        take v,
+                    ) = parse_json_one(list.slice(
+                        string.as_bytes(text),
+                        span.start,
+                        span.end,
+                    )) else {
+                        return Error(std.json.Syntax(span.start))
+                    }
+                    obj_set(mut obj, clone(key), take v)
+                    return Ok(std.json.Continue)
+                }
+            }
+            std.json.skip_value(text, mut c)?
+            Ok(std.json.Continue)
+        },
+    )?
+    Ok(object(take obj))
+}
+
+fn parse_for_plan(raw: Bytes, plan: InputPlan) -> Result[Value, String] {
+    if let Whole = plan {
+        return parse_json_one(raw)
+    }
+    if let Some(text) = string.view_utf8(raw) {
+        let projected = std.json.decode(
+            text,
+            scoped fn(s: String, mut c: std.json.Cursor) -> Result[Value, std.json.Error] {
+                match plan {
+                    Members(keys) => read_members(keys, s, mut c),
+                    EachMembers(keys) => {
+                        let mut rows: List[Value] = list.new()
+                        std.json.list_of(
+                            mut rows,
+                            s,
+                            mut c,
+                            scoped fn(
+                                src: String,
+                                mut row: std.json.Cursor,
+                            ) -> Result[Value, std.json.Error] {
+                                read_members(keys, src, mut row)
+                            },
+                        )?
+                        Ok(array(take rows))
+                    },
+                    Whole => Error(std.json.WrongKind(0)),
+                }
+            },
+        )
+        if let Ok(take v) = take projected {
+            return Ok(take v)
+        }
+    }
+    parse_json_one(raw)
+}
