@@ -264,7 +264,7 @@ fn setpath_mut_rec(
                 setpath_mut_rec(mut child, path, idx + 1, take new_val)?
                 let mut o = obj_empty()
                 obj_set(mut o, clone(k), take child)
-                root = Obj(take o)
+                root = object(take o)
                 Ok(())
             },
             Obj(_) => {
@@ -272,12 +272,12 @@ fn setpath_mut_rec(
                 let Obj(take ox) = take prev else {
                     return Ok(())
                 }
-                let mut o = take ox
+                let mut o = object_owned(take ox)
                 match obj_find(o, k) {
                     Some(pos) => {
                         if is_last {
                             o.entries[pos].val = take new_val
-                            root = Obj(take o)
+                            root = object(take o)
                             Ok(())
                         } else {
                             let res = setpath_mut_rec(
@@ -286,14 +286,14 @@ fn setpath_mut_rec(
                                 idx + 1,
                                 take new_val,
                             )
-                            root = Obj(take o)
+                            root = object(take o)
                             res
                         }
                     },
                     None => {
                         if is_last {
                             obj_set(mut o, clone(k), take new_val)
-                            root = Obj(take o)
+                            root = object(take o)
                             Ok(())
                         } else {
                             let mut child = Null
@@ -301,7 +301,7 @@ fn setpath_mut_rec(
                             if let Ok(()) = res {
                                 obj_set(mut o, clone(k), take child)
                             }
-                            root = Obj(take o)
+                            root = object(take o)
                             res
                         }
                     },
@@ -484,7 +484,7 @@ fn add_at_path_mut_rec(
                 add_at_path_mut_rec(mut child, path, idx + 1, rhs_val)?
                 let mut o = obj_empty()
                 obj_set(mut o, clone(k), take child)
-                root = Obj(take o)
+                root = object(take o)
                 Ok(())
             },
             Obj(_) => {
@@ -492,7 +492,7 @@ fn add_at_path_mut_rec(
                 let Obj(take ox) = take prev else {
                     return Ok(())
                 }
-                let mut o = take ox
+                let mut o = object_owned(take ox)
                 match obj_find(o, k) {
                     Some(pos) => {
                         let res = add_at_path_mut_rec(
@@ -501,7 +501,7 @@ fn add_at_path_mut_rec(
                             idx + 1,
                             rhs_val,
                         )
-                        root = Obj(take o)
+                        root = object(take o)
                         res
                     },
                     None => {
@@ -510,7 +510,7 @@ fn add_at_path_mut_rec(
                         if let Ok(()) = res {
                             obj_set(mut o, clone(k), take child)
                         }
-                        root = Obj(take o)
+                        root = object(take o)
                         res
                     },
                 }
@@ -616,7 +616,7 @@ fn delpath_one_mut(mut root: Value, path: List[Value], idx: u64) -> Result[(), E
                 let Obj(take ox) = take prev else {
                     return Ok(())
                 }
-                let mut o = take ox
+                let mut o = object_owned(take ox)
                 let res = if is_last {
                     obj_delete(mut o, k)
                     Ok(())
@@ -625,7 +625,7 @@ fn delpath_one_mut(mut root: Value, path: List[Value], idx: u64) -> Result[(), E
                 } else {
                     Ok(())
                 }
-                root = Obj(take o)
+                root = object(take o)
                 res
             },
             _ => Error(runtime_err("Cannot delete string field from \(val_type_name(root))")),

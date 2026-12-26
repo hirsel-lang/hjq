@@ -284,7 +284,7 @@ fn eval_walk(
                     obj_set(mut next_obj, clone(o.entries[i].key), take wv)
                 }
             }
-            eval_expr(prog, f_expr, Obj(take next_obj), env, mut st, emit)
+            eval_expr(prog, f_expr, object(take next_obj), env, mut st, emit)
         },
         other => eval_expr(prog, f_expr, other, env, mut st, emit),
     }
@@ -602,7 +602,7 @@ pub fn eval_builtin(
         return emit(mut st, Bool(false))
     }
     if name == "env" && arity == 0 {
-        return emit(mut st, Obj(obj_empty()))
+        return emit(mut st, object(obj_empty()))
     }
     if name == "input" && arity == 0 {
         let Some(take v) = pull_input(mut st.cursor)? else {
@@ -963,7 +963,7 @@ pub fn eval_builtin(
                         obj_set(mut out, clone(o.entries[i].key), take v)
                     }
                 }
-                return emit(mut st, Obj(take out))
+                return emit(mut st, object(take out))
             },
             _ => {
                 return Error(runtime_err(
@@ -981,7 +981,7 @@ pub fn eval_builtin(
                     let mut e = obj_empty()
                     obj_set(mut e, "key", Str(clone(o.entries[i].key)))
                     obj_set(mut e, "value", val_clone(o.entries[i].val))
-                    list.push(mut out, Obj(take e))
+                    list.push(mut out, object(take e))
                 }
                 emit(mut st, array(take out))
             },
@@ -992,7 +992,7 @@ pub fn eval_builtin(
                     let mut e = obj_empty()
                     obj_set(mut e, "key", number(float.from_int(i)))
                     obj_set(mut e, "value", val_clone(xs[i]))
-                    list.push(mut out, Obj(take e))
+                    list.push(mut out, object(take e))
                 }
                 emit(mut st, array(take out))
             },
@@ -1035,7 +1035,7 @@ pub fn eval_builtin(
             }
             obj_set(mut out, take kstr, take vv)
         }
-        return emit(mut st, Obj(take out))
+        return emit(mut st, object(take out))
     }
     if name == "with_entries" && arity == 1 {
         let Obj(o) = input else {
@@ -1046,7 +1046,7 @@ pub fn eval_builtin(
             let mut e = obj_empty()
             obj_set(mut e, "key", Str(clone(o.entries[i].key)))
             obj_set(mut e, "value", val_clone(o.entries[i].val))
-            let mapped = eval_collect(prog, args[0], Obj(take e), env, mut st)?
+            let mapped = eval_collect(prog, args[0], object(take e), env, mut st)?
             for j in 0u64 .. list.len(mapped) {
                 let Obj(me) = view mapped[j] else {
                     return Error(runtime_err("with_entries filter must return object entries"))
@@ -1077,7 +1077,7 @@ pub fn eval_builtin(
                 obj_set(mut out, take kstr, take vv)
             }
         }
-        return emit(mut st, Obj(take out))
+        return emit(mut st, object(take out))
     }
     if name == "add" && arity == 0 {
         let Arr(xs) = input else {
@@ -2145,7 +2145,7 @@ pub fn eval_builtin(
             let ks = val_tostring(kv)
             obj_set(mut out, take ks, val_clone(items[i]))
         }
-        return emit(mut st, Obj(take out))
+        return emit(mut st, object(take out))
     }
     if name == "INDEX" && arity == 1 {
         let mut out = obj_empty()
@@ -2168,7 +2168,7 @@ pub fn eval_builtin(
                 ))
             },
         }
-        return emit(mut st, Obj(take out))
+        return emit(mut st, object(take out))
     }
     if name == "JOIN" && arity == 2 {
         let idx_v = eval_single(prog, args[0], input, env, mut st)?

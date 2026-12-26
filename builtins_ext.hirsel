@@ -497,7 +497,7 @@ fn eval_regex_sub_rec(
             obj_set(mut cap_obj, clone(nm), take v)
         }
     }
-    let rep_vals = eval_collect(prog, rep_expr, Obj(take cap_obj), env, mut st)?
+    let rep_vals = eval_collect(prog, rep_expr, object(take cap_obj), env, mut st)?
     for ri in 0u64 .. list.len(rep_vals) {
         let mut next = string.from(acc)
         string.push(mut next, string.slice(input_str, last_byte, ms))
@@ -1108,7 +1108,7 @@ pub fn eval_builtin_ext(
                                 obj_set(mut cap_obj, clone(nm), take v)
                             }
                         }
-                        let fl = emit(mut st, Obj(take cap_obj))?
+                        let fl = emit(mut st, object(take cap_obj))?
                         if fl != FlowNext {
                             return Ok(fl)
                         }

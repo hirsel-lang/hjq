@@ -14,7 +14,18 @@ pub type Value: shareable =
     | Num(f64, String)
     | Str(String)
     | Arr(Rc[List[Value]])
-    | Obj(ObjData)
+    | Obj(Rc[ObjData])
+
+pub fn object(take data: ObjData) -> Value {
+    Obj(rc.new(take data))
+}
+
+fn object_owned(take data: Rc[ObjData]) -> ObjData {
+    match rc.try_unwrap(take data) {
+        Ok(take o) => take o,
+        Error(shared) => obj_clone(shared),
+    }
+}
 
 pub fn number(x: f64) -> Value {
     Num(x, "")
@@ -147,7 +158,7 @@ pub fn val_clone(v: Value) -> Value {
         Num(n, text) => Num(n, clone(text)),
         Str(s) => Str(clone(s)),
         Arr(xs) => Arr(rc.share(xs)),
-        Obj(o) => Obj(obj_clone(o)),
+        Obj(o) => Obj(rc.share(o)),
     }
 }
 
@@ -530,7 +541,7 @@ fn obj_merge_recursive_depth(a: ObjData, b: ObjData, depth: u64) -> Result[ObjDa
             Some(bpos) => {
                 let merged = match view a.entries[i].val {
                     Obj(oa) => match view b.entries[bpos].val {
-                        Obj(ob) => Obj(obj_merge_recursive_depth(oa, ob, depth + 1)?),
+                        Obj(ob) => object(obj_merge_recursive_depth(oa, ob, depth + 1)?),
                         _ => val_clone(b.entries[bpos].val),
                     },
                     _ => val_clone(b.entries[bpos].val),
@@ -598,9 +609,9 @@ pub fn val_add_into(mut acc: Value, b: Value) -> Result[(), String] {
                 let Obj(take ox) = take prev else {
                     return Ok(())
                 }
-                let mut out = take ox
+                let mut out = object_owned(take ox)
                 obj_merge_shallow_into(mut out, oy)
-                acc = Obj(take out)
+                acc = object(take out)
                 return Ok(())
             }
         },
@@ -640,7 +651,7 @@ pub fn val_add(a: Value, b: Value) -> Result[Value, String] {
             }
             Ok(array(take out))
         },
-        (Obj(ox), Obj(oy)) => Ok(Obj(obj_merge_shallow(ox, oy))),
+        (Obj(ox), Obj(oy)) => Ok(object(obj_merge_shallow(ox, oy))),
         _ => Error(
             "\(val_type_name(a)) (\(val_preview(a))) and \(val_type_name(b)) (\(val_preview(b))) cannot be added",
         ),
@@ -708,7 +719,7 @@ pub fn val_mul(a: Value, b: Value) -> Result[Value, String] {
         (Num(x, _), Num(y, _)) => Ok(number(x * y)),
         (Str(s), Num(n, _)) => repeat_str(s, n),
         (Num(n, _), Str(s)) => repeat_str(s, n),
-        (Obj(ox), Obj(oy)) => Ok(Obj(obj_merge_recursive(ox, oy)?)),
+        (Obj(ox), Obj(oy)) => Ok(object(obj_merge_recursive(ox, oy)?)),
         _ => Error(
             "\(val_type_name(a)) (\(val_preview(a))) and \(val_type_name(b)) (\(val_preview(b))) cannot be multiplied",
         ),

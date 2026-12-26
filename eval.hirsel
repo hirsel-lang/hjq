@@ -306,6 +306,26 @@ fn eval_single_opt(
     env: EnvRef,
     mut st: EvalState,
 ) -> Result[Option[Value], EvalError] waits {
+    match view prog.exprs[expr_id] {
+        EIdentity => return Ok(Some(val_clone(input))),
+        ELitNull => return Ok(Some(Null)),
+        ELitBool(b) => return Ok(Some(Bool(b))),
+        ELitNum(n, text) => return Ok(Some(Num(n, clone(text)))),
+        ELitStr(s) => return Ok(Some(Str(clone(s)))),
+        EField(base, key, opt) => {
+            if let EIdentity = view prog.exprs[base] {
+                return match val_index_field(input, key) {
+                    Ok(take fv) => Ok(Some(take fv)),
+                    Error(take e) => if opt {
+                        Ok(None)
+                    } else {
+                        Error(take e)
+                    },
+                }
+            }
+        },
+        _ => {},
+    }
     let mut found: Option[Value] = None
     let _ = eval_expr(
         prog,
@@ -328,19 +348,7 @@ pub fn eval_single(
     env: EnvRef,
     mut st: EvalState,
 ) -> Result[Value, EvalError] waits {
-    let mut found: Option[Value] = None
-    let _ = eval_expr(
-        prog,
-        expr_id,
-        input,
-        env,
-        mut st,
-        scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits {
-            found = Some(take v)
-            Ok(FlowBreak("__internal_single__"))
-        },
-    )?
-    match take found {
+    match eval_single_opt(prog, expr_id, input, env, mut st)? {
         Some(take v) => Ok(take v),
         None => Ok(Null),
     }
@@ -445,23 +453,40 @@ fn eval_obj_pairs_rec(
     prog: Program,
     pairs: List[ObjPair],
     idx: u64,
-    cur: ObjData,
+    take cur: ObjData,
     input: Value,
     env: EnvRef,
     mut st: EvalState,
     emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits,
 ) -> Result[Flow, EvalError] waits {
     if idx >= list.len(pairs) {
-        return emit(mut st, Obj(obj_clone(cur)))
+        return emit(mut st, object(take cur))
     }
     let pair = view pairs[idx]
     match view pair.key {
         KeyLit(kname) => {
-            let vals = eval_collect(prog, pair.val, input, env, mut st)?
+            if is_single_expr(prog, pair.val) {
+                let Some(take v) = eval_single_opt(prog, pair.val, input, env, mut st)? else {
+                    return Ok(FlowNext)
+                }
+                let mut next = take cur
+                obj_set(mut next, clone(kname), take v)
+                return eval_obj_pairs_rec(prog, pairs, idx + 1, take next, input, env, mut st, emit)
+            }
+            let mut vals = eval_collect(prog, pair.val, input, env, mut st)?
             for i in 0u64 .. list.len(vals) {
                 let mut next = obj_clone(cur)
-                obj_set(mut next, clone(kname), val_clone(vals[i]))
-                let fl = eval_obj_pairs_rec(prog, pairs, idx + 1, next, input, env, mut st, emit)?
+                obj_set(mut next, clone(kname), replace(mut vals[i], Null))
+                let fl = eval_obj_pairs_rec(
+                    prog,
+                    pairs,
+                    idx + 1,
+                    take next,
+                    input,
+                    env,
+                    mut st,
+                    emit,
+                )?
                 if fl != FlowNext {
                     return Ok(fl)
                 }
@@ -484,7 +509,7 @@ fn eval_obj_pairs_rec(
                         prog,
                         pairs,
                         idx + 1,
-                        next,
+                        take next,
                         input,
                         env,
                         mut st,
@@ -502,7 +527,7 @@ fn eval_obj_pairs_rec(
                             prog,
                             pairs,
                             idx + 1,
-                            next,
+                            take next,
                             input,
                             env,
                             mut st,
@@ -985,7 +1010,7 @@ fn eval_paths_into(
                                 obj_set(mut so, "start", number(float.from_int(sn)))
                                 obj_set(mut so, "end", number(float.from_int(en)))
                                 let mut p = val_clone_list(base_paths[i])
-                                list.push(mut p, Obj(take so))
+                                list.push(mut p, object(take so))
                                 list.push(mut out, take p)
                                 Ok(())
                             },
@@ -997,7 +1022,7 @@ fn eval_paths_into(
                                 obj_set(mut so, "start", number(float.from_int(sn)))
                                 obj_set(mut so, "end", number(float.from_int(en)))
                                 let mut p = val_clone_list(base_paths[i])
-                                list.push(mut p, Obj(take so))
+                                list.push(mut p, object(take so))
                                 list.push(mut out, take p)
                                 Ok(())
                             },
@@ -1006,7 +1031,7 @@ fn eval_paths_into(
                                 obj_set(mut so, "start", val_clone(sv))
                                 obj_set(mut so, "end", val_clone(ev))
                                 let mut p = val_clone_list(base_paths[i])
-                                list.push(mut p, Obj(take so))
+                                list.push(mut p, object(take so))
                                 list.push(mut out, take p)
                                 Ok(())
                             },
@@ -1684,7 +1709,7 @@ pub fn eval_expr_owned(
                 ) = (view pairs[0].key, view prog.exprs[pairs[0].val]) {
                     let mut o = obj_empty()
                     obj_set(mut o, clone(kname), take input)
-                    return emit(mut st, Obj(take o))
+                    return emit(mut st, object(take o))
                 }
             }
             eval_expr(prog, expr_id, input, env, mut st, emit)
@@ -1855,7 +1880,7 @@ fn eval_expr_step(
         },
         EVar(name) => {
             if name == "ENV" {
-                return Ok(StepDone(emit(mut st, Obj(obj_empty()))?))
+                return Ok(StepDone(emit(mut st, object(obj_empty()))?))
             }
             match env_lookup_var(st, env, name) {
                 Some(take v) => Ok(StepDone(emit(mut st, take v)?)),
@@ -1866,7 +1891,7 @@ fn eval_expr_step(
             let mut o = obj_empty()
             obj_set(mut o, "file", Str("<top-level>"))
             obj_set(mut o, "line", number(float.from_int(line)))
-            Ok(StepDone(emit(mut st, Obj(take o))?))
+            Ok(StepDone(emit(mut st, object(take o))?))
         },
         EPipe(lhs, rhs) => {
             if is_single_expr(prog, lhs) {
@@ -1988,6 +2013,15 @@ fn eval_expr_step(
             },
             _ => {
                 // jq evaluates RHS outer, LHS inner (matching jq's stack evaluation order)
+                if is_single_expr(prog, rhs) && is_single_expr(prog, lhs) {
+                    let right = eval_single_opt(prog, rhs, input, env, mut st)?
+                    let left = eval_single_opt(prog, lhs, input, env, mut st)?
+                    if let (Some(a), Some(b)) = (view left, view right) {
+                        let out = eval_binop_values(op, a, b)?
+                        return Ok(StepDone(emit(mut st, take out)?))
+                    }
+                    return Ok(StepDone(FlowNext))
+                }
                 let rvals = eval_collect(prog, rhs, input, env, mut st)?
                 let lvals = eval_collect(prog, lhs, input, env, mut st)?
                 for ri in 0u64 .. list.len(rvals) {
@@ -2262,7 +2296,16 @@ fn eval_expr_step(
             },
         },
         EObj(pairs) => {
-            let fl = eval_obj_pairs_rec(prog, pairs, 0, obj_empty(), input, env, mut st, emit)?
+            let fl = eval_obj_pairs_rec(
+                prog,
+                pairs,
+                0,
+                obj_with_capacity(list.len(pairs)),
+                input,
+                env,
+                mut st,
+                emit,
+            )?
             Ok(StepDone(take fl))
         },
         EIf(cond, then_br, elifs, else_br) => {

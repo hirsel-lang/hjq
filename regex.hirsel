@@ -893,12 +893,12 @@ pub fn regex_match_to_value(re: CompiledRegex, hay_str: String, m: ReMatch) -> V
             None => Null,
         }
         obj_set(mut cap_obj, "name", take gname_val)
-        list.push(mut caps, Obj(take cap_obj))
+        list.push(mut caps, object(take cap_obj))
     }
     let mut obj = obj_empty()
     obj_set(mut obj, "offset", number(float.from_int(off)))
     obj_set(mut obj, "length", number(float.from_int(end_c - off)))
     obj_set(mut obj, "string", Str(take matched))
     obj_set(mut obj, "captures", array(take caps))
-    Obj(take obj)
+    object(take obj)
 }

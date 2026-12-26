@@ -628,7 +628,7 @@ fn parse_json_value_depth(raw: Bytes, mut at: u64, depth: u64) -> Result[Value, 
         at = skip_json_ws(raw, at)
         if at < n && raw[at] == b'}' {
             at += 1
-            return Ok(Obj(take obj))
+            return Ok(object(take obj))
         }
         loop {
             at = skip_json_ws(raw, at)
@@ -656,7 +656,7 @@ fn parse_json_value_depth(raw: Bytes, mut at: u64, depth: u64) -> Result[Value, 
                 return Error("Expected ',' or '}' in JSON object")
             }
         }
-        Ok(Obj(take obj))
+        Ok(object(take obj))
     } else if c == b't' {
         if match_word(raw, at, "true") {
             at += 4
