@@ -50,6 +50,7 @@ pub type InputCursor {
     slurp: bool,
     buf: Bytes,
     pos: u64,
+    record_start: u64,
     lines: u64,
 }
 
@@ -65,6 +66,7 @@ fn empty_input() -> InputCursor {
         slurp: false,
         buf: list.new(),
         pos: 0,
+        record_start: 0,
         lines: 0,
     )
 }
@@ -185,6 +187,7 @@ fn next_record(mut c: InputCursor, plan: InputPlan) -> Result[Option[Value], Eva
         } else {
             match resume_json_frame(c.buf, c.pos, c.eof, mut frame) {
                 FrameValue(start, end) => {
+                    c.record_start = start
                     let result = parse_for_plan(list.slice(c.buf, start, end), plan)
                     c.lines += list.count_byte(c.buf, c.pos, end, b'\n')
                     c.pos = if end > start {

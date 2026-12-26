@@ -817,7 +817,7 @@ fn projected_record_fallbacks() waits {
     }
     check_projection(".[] | select(.a) | .n", "[{\"a\":2,\"n\":1.00},{\"n\":1}]", false)
     check_projection(".[] | .x", "[{\"x\":3},1]", false)
-    check_projection("select(.a)", records[0], true)
+    check_projection("select(.a,.n)", records[0], true)
     check_projection(".a, .", records[0], true)
     check_projection("def select(f): .; select(.n) | .a", records[0], true)
     check_projection(".n = 0", records[0], true)
@@ -856,4 +856,51 @@ fn array_consumers_match_materialization() waits {
     expect_eq("def group_by(f): [1]; group_by(.) | length", "[]", ["1"])
     expect_runtime_err("group_by(if . == 3 then error(\"bad key\") else . end) | first", "[1,2,3]")
     expect_runtime_err("sort_by(.) | length", "42")
+}
+
+@test
+fn selection_materializes_complete_survivors() waits {
+    let Ok(prog) = compile("select(.a > 1)") else {
+        fail("predicate")
+    }
+    let plan = input_plan(prog)
+    let KeepIf(_, _) = view plan else {
+        fail("missing demand")
+    }
+    let mut st = eval_state_new()
+    st
+        .cursor
+        .buf = clone(
+        b"{\"a\":2,\"\\u0061\":1} {\"a\":0,\"a\":3,\"p\":4.010,\"extra\":[1]} {\"a\":4,\"extra\":NaN} {\"a\":0,\"x\":[1,]}",
+    )
+    st.cursor.active = true
+    st.cursor.eof = true
+    let mut out: List[Value] = list.new()
+    for _ in 0u64 .. 3 {
+        let Ok(Some(take v)) = command_record(mut st.cursor, plan) else {
+            fail("record")
+        }
+        let Ok(
+            FlowNext,
+        ) = eval_record(
+            prog,
+            plan,
+            take v,
+            empty_env(),
+            mut st,
+            scoped fn(mut _st: EvalState, take x: Value) -> Result[Flow, EvalError] waits {
+                list.push(mut out, take x)
+                Ok(FlowNext)
+            },
+        ) else {
+            fail("selected record")
+        }
+    }
+    assert(
+        format_compact(array(take out))
+            == "[{\"a\":3,\"p\":4.010,\"extra\":[1]},{\"a\":4,\"extra\":null}]",
+    )
+    let Error(RuntimeErr(_)) = command_record(mut st.cursor, plan) else {
+        fail("ignored malformed member")
+    }
 }

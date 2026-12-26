@@ -1,4 +1,8 @@
-pub type InputPlan = Whole | Members(List[String]) | EachMembers(List[String])
+pub type InputPlan =
+    Whole
+    | Members(List[String])
+    | EachMembers(List[String])
+    | KeepIf(u64, List[String])
 
 fn needs_fields(prog: Program, id: u64, mut keys: List[String]) -> bool {
     match view prog.exprs[id] {
@@ -62,6 +66,16 @@ fn needs_fields(prog: Program, id: u64, mut keys: List[String]) -> bool {
 
 pub fn input_plan(prog: Program) -> InputPlan {
     let mut keys: List[String] = list.new()
+    if let ECall(name, args) = view prog.exprs[prog.root] {
+        if name == "select"
+            && list.len(args) == 1
+            && is_single_expr(prog, args[0])
+            && needs_fields(prog, args[0], mut keys)
+            && list.len(keys) > 0 {
+            return KeepIf(args[0], take keys)
+        }
+        return Whole
+    }
     if let EPipe(a, b) = view prog.exprs[prog.root] {
         if let EIter(base, _) = view prog.exprs[a] {
             if let EIdentity = view prog.exprs[base] {
@@ -124,7 +138,7 @@ fn parse_for_plan(raw: Bytes, plan: InputPlan) -> Result[Value, String] {
             text,
             scoped fn(s: String, mut c: std.json.Cursor) -> Result[Value, std.json.Error] {
                 match plan {
-                    Members(keys) => read_members(keys, s, mut c),
+                    Members(keys) | KeepIf(_, keys) => read_members(keys, s, mut c),
                     EachMembers(keys) => {
                         let mut rows: List[Value] = list.new()
                         std.json.list_of(
@@ -149,4 +163,26 @@ fn parse_for_plan(raw: Bytes, plan: InputPlan) -> Result[Value, String] {
         }
     }
     parse_json_one(raw)
+}
+
+pub fn eval_record(
+    prog: Program,
+    plan: InputPlan,
+    take val: Value,
+    env: EnvRef,
+    mut st: EvalState,
+    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits,
+) -> Result[Flow, EvalError] waits {
+    if let KeepIf(predicate, _) = plan {
+        let Some(test) = eval_single_opt(prog, predicate, val, env, mut st)? else {
+            return Ok(FlowNext)
+        }
+        if !val_truthy(test) {
+            return Ok(FlowNext)
+        }
+        let raw = list.slice(st.cursor.buf, st.cursor.record_start, st.cursor.pos)
+        let full = parse_json_one(raw) ?=> |msg| runtime_err(msg)
+        return emit(mut st, take full)
+    }
+    eval_expr_owned(prog, prog.root, take val, env, mut st, emit)
 }

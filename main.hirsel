@@ -291,6 +291,7 @@ fn write_out_bytes(mut writer: std.io.Out, data: Bytes) -> Result[(), Exit] wait
 fn run_one_value(
     prog: hjq.Program,
     take val: hjq.Value,
+    plan: hjq.InputPlan,
     env: hjq.EnvRef,
     mut st: hjq.EvalState,
     cfg: CliConfig,
@@ -301,9 +302,9 @@ fn run_one_value(
 ) -> Result[(), Exit] waits {
     list.clear(mut scratch)
     let mut nul_err: Option[String] = None
-    let eval_res = hjq.eval_expr_owned(
+    let eval_res = hjq.eval_record(
         prog,
-        prog.root,
+        plan,
         take val,
         env,
         mut st,
@@ -481,9 +482,24 @@ pub fn main(
         env = hjq.env_bind_var(mut st, env, clone(vn), hjq.val_clone(vv))
     }
     if cfg.null_input {
-        run_one_value(prog, hjq.Null, env, mut st, cfg, mut scratch, mut writer, err, mut stats)?
+        run_one_value(
+            prog,
+            hjq.Null,
+            hjq.Whole,
+            env,
+            mut st,
+            cfg,
+            mut scratch,
+            mut writer,
+            err,
+            mut stats,
+        )?
     } else {
-        let plan = hjq.input_plan(prog)
+        let plan = if cfg.slurp || cfg.raw_input {
+            hjq.Whole
+        } else {
+            hjq.input_plan(prog)
+        }
         while !stats.halted {
             match hjq.command_record(mut st.cursor, plan) {
                 Ok(
@@ -491,6 +507,7 @@ pub fn main(
                 ) => run_one_value(
                     prog,
                     take val,
+                    plan,
                     env,
                     mut st,
                     cfg,
