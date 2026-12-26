@@ -64,6 +64,18 @@ fn objects_interpolation_and_formats() waits {
     expect_eq("\"inter\\(\"pol\" + \"ation\")\"", "null", ["\"interpolation\""])
     expect_eq("@html \"<b>\\(.)</b>\"", "\"<script>\"", ["\"<b>&lt;script&gt;</b>\""])
     expect_eq("@base64 | ., @base64d", "\"hello\"", ["\"aGVsbG8=\"", "\"hello\""])
+    expect_eq(
+        "map(@base64d)",
+        "[\"=\",\"YQ\",\"YR==\",\"YWI\",\"YWJ=ignored\",\"YWJj\",\"YWJjZA\"]",
+        ["[\"\",\"a\",\"a\",\"ab\",\"ab\",\"abc\",\"abcd\"]"],
+    )
+    expect_eq(
+        "map(try @base64d catch .)",
+        "[\"QUJDa\",\"!a==\"]",
+        [
+            "[\"string (\\\"QUJDa\\\") trailing base64 byte found\",\"string (\\\"!a==\\\") is not valid base64 data\"]",
+        ],
+    )
     expect_eq("@uri | ., @urid", "\"a b&c\"", ["\"a%20b%26c\"", "\"a b&c\""])
     expect_eq("[@csv, @tsv]", "[1,\"a\\\"b\"]", ["[\"1,\\\"a\\\"\\\"b\\\"\",\"1\\ta\\\"b\"]"])
     expect_eq("@sh", "\"a'b\"", ["\"'a'\\\\''b'\""])
@@ -613,6 +625,13 @@ fn ordered_key_streams_are_stable() waits {
         "null",
         ["[[0,252,37],[1,253,37],[2,254,37],[3,255,37],[4,256,37],[5,250,36],[6,251,36]]"],
     )
+    expect_eq("[min,max]", "[1.0,1.00,1.000]", ["[1.0,1.000]"])
+    expect_eq(
+        "[min_by(.[] % 2),max_by(.[] % 2),min_by(empty),max_by(empty)]",
+        "[[2,1],[1,2],[4,3],[3,4]]",
+        ["[[2,1],[3,4],[2,1],[3,4]]"],
+    )
+    expect_runtime_err("max_by(if . == 3 then error(\"bad key\") else 0 end)", "[1,2,3]")
     expect_eq("[min_by(.[]),max_by(.[])]", "[[1,2],[1],[],[2]]", ["[[],[2]]"])
     expect_runtime_err("group_by(if . == 3 then error(\"bad key\") else . end)", "[1,2,3]")
 }

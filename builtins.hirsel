@@ -1405,7 +1405,7 @@ pub fn eval_builtin(
                 Ok(o) => o,
                 Error(take msg) => return Error(runtime_err(msg)),
             }
-            if c == Greater {
+            if c != Less {
                 best = i
             }
         }
@@ -1425,7 +1425,7 @@ pub fn eval_builtin(
                 Ok(o) => o,
                 Error(take msg) => return Error(runtime_err(msg)),
             }
-            if c == Greater {
+            if c != Less {
                 best = i
             }
         }

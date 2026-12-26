@@ -266,56 +266,36 @@ fn b64_val(c: u8) -> i32 noalloc {
 
 fn decode_base64_jq(s: String) -> Result[String, EvalError] {
     let b = string.as_bytes(s)
-    let n = list.len(b)
-    if n % 4 != 0 {
+    let mut n = 0u64
+    while n < list.len(b) && b[n] != b'=' {
+        n += 1
+    }
+    let full = n - n % 4
+    let mut out: Bytes = list.with_capacity(full / 4 * 3 + 2)
+    if !std.base64.decode(mut out, list.slice(b, 0, full)) {
         return Error(runtime_err("string (\(val_preview(Str(clone(s))))) is not valid base64 data"))
     }
-    let mut out: Bytes = list.with_capacity(n / 4 * 3)
-    let mut i = 0u64
-    while i < n {
-        let c0 = b[i]
-        let c1 = b[i + 1]
-        let c2 = b[i + 2]
-        let c3 = b[i + 3]
-        let v0 = b64_val(c0)
-        let v1 = b64_val(c1)
-        if v0 < 0 || v1 < 0 {
+    let mut tail = 0i32
+    for i in full .. n {
+        let v = b64_val(b[i])
+        if v < 0 {
             return Error(runtime_err(
                 "string (\(val_preview(Str(clone(s))))) is not valid base64 data",
             ))
         }
-        list.push(mut out, int.truncate(((v0 << 2) | (v1 >> 4)) & 0xFF))
-        if c2 == b'=' {
-            if c3 != b'=' || i + 4 != n {
-                return Error(runtime_err(
-                    "string (\(val_preview(Str(clone(s))))) is not valid base64 data",
-                ))
-            }
-        } else {
-            let v2 = b64_val(c2)
-            if v2 < 0 {
-                return Error(runtime_err(
-                    "string (\(val_preview(Str(clone(s))))) is not valid base64 data",
-                ))
-            }
-            list.push(mut out, int.truncate((((v1 & 0xF) << 4) | (v2 >> 2)) & 0xFF))
-            if c3 == b'=' {
-                if i + 4 != n {
-                    return Error(runtime_err(
-                        "string (\(val_preview(Str(clone(s))))) is not valid base64 data",
-                    ))
-                }
-            } else {
-                let v3 = b64_val(c3)
-                if v3 < 0 {
-                    return Error(runtime_err(
-                        "string (\(val_preview(Str(clone(s))))) is not valid base64 data",
-                    ))
-                }
-                list.push(mut out, int.truncate((((v2 & 3) << 6) | v3) & 0xFF))
-            }
-        }
-        i += 4
+        tail = (tail << 6) | v
+    }
+    if n - full == 1 {
+        return Error(runtime_err(
+            "string (\(val_preview(Str(clone(s))))) trailing base64 byte found",
+        ))
+    }
+    if n - full == 2 {
+        list.push(mut out, int.truncate(tail >> 4))
+    }
+    if n - full == 3 {
+        list.push(mut out, int.truncate(tail >> 10))
+        list.push(mut out, int.truncate((tail >> 2) & 0xFF))
     }
     Ok(std.utf8.lossy(out))
 }
@@ -336,11 +316,6 @@ pub fn apply_format(kind: FmtKind, v: Value) -> Result[String, EvalError] {
             std.base64.encode(mut out, string.as_bytes(s))
             Ok(take out)
         },
-        FmtBase64d => match v {
-            Str(s) => decode_base64_jq(s),
-            _ => Error(runtime_err(
-                "\(val_type_name(v)) (\(val_preview(v))) cannot be base64-decoded, only string",
-            )),
-        },
+        FmtBase64d => decode_base64_jq(val_tostring(v)),
     }
 }
