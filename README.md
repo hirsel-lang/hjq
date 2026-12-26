@@ -69,7 +69,7 @@ Evaluation functions carry Hirsel’s `waits` effect. The convenience functions 
 ## Current Limitations
 
 - **Module imports (`import` / `include`)**: `-L DIR` is accepted on the CLI, but `import`/`include` statements explicitly fail with a compile error (exit 3).
-- **Arbitrary-precision decimals (`decnum`)**: unmodified JSON numbers retain decimal spelling and scale. Arithmetic and comparison use IEEE 754 `f64` (`have_decnum` returns `false`).
+- **Arbitrary-precision decimals (`decnum`)**: literal comparisons and formatting preserve decimal precision. Arithmetic and comparisons involving a computed number use IEEE 754 `f64`.
 - **Environment & locale**: `$ENV` / `env` return `{}` (no ambient environment capability); `localtime`/`strflocaltime` operate in UTC; `strptime/1` is not yet implemented.
 - **Regex**: pure-Hirsel backtracking engine covers common PCRE/Oniguruma features (groups, named groups, character classes, quantifiers, anchors, flags `gimspnx`), but does not implement backreferences, lookbehind, or Unicode property escapes (`\p{...}`).
 - **File operand scope**: when built with `--dir .`, positional file operands resolve relative to the working directory at startup.

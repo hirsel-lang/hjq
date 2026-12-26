@@ -631,7 +631,7 @@ fn parse_unary(mut p: Parser) -> Result[u64, CompileError] {
         let inner = parse_unary(mut p)?
         if let ELitNum(x, text) = view p.exprs[inner] {
             let digits = clone(text)
-            return Ok(p_add(mut p, ELitNum(-x, take digits)))
+            return Ok(p_add(mut p, ELitNum(negated(x, digits), take digits)))
         }
         return Ok(p_add(mut p, ENeg(inner)))
     }

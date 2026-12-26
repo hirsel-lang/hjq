@@ -34,7 +34,7 @@ pub type TokKind =
     | TkSlashAssign
     | TkPercentAssign
     | TkAltAssign
-    | TkNum(f64, String)
+    | TkNum(f64, NumericSource)
     | TkStr(String)
     | TkStrStart(String)
     | TkStrMid(String)

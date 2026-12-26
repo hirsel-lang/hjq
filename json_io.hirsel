@@ -394,7 +394,7 @@ fn match_word(raw: Bytes, at: u64, word: String) -> bool noalloc {
     true
 }
 
-fn decimal_text(s: String) -> String {
+fn decimal_text(s: String) -> NumericSource {
     let b = string.as_bytes(s)
     let n = list.len(b)
     let start: u64 = if b[0] == b'-' {
@@ -415,10 +415,10 @@ fn decimal_text(s: String) -> String {
     }
     if i == n {
         if dot == n && n - start <= 15 {
-            return ""
+            return SmallInteger
         }
         if first < dot || n - dot <= 7 || (first < n && first - dot <= 6) {
-            return clone(string.slice(s, start, n))
+            return Decimal(clone(string.slice(s, start, n)))
         }
     }
     let end = i
@@ -431,7 +431,7 @@ fn decimal_text(s: String) -> String {
         }
         while i < n {
             if scale > 999999999 {
-                return ""
+                return Computed
             }
             scale = scale * 10 + int.widen(b[i] - b'0')
             i += 1
@@ -455,7 +455,7 @@ fn decimal_text(s: String) -> String {
     let len = string.byte_len(digits)
     let exp: i64 = scale + int.narrow(len) - 1
     if exp > 999999999 || exp < -999999999 {
-        return ""
+        return Computed
     }
     let mut out = string.new()
     if scale > 0 || exp < -6 {
@@ -480,9 +480,9 @@ fn decimal_text(s: String) -> String {
         string.push(mut out, ".")
         string.push(mut out, string.slice(digits, point, len))
     } else {
-        return take digits
+        return Decimal(take digits)
     }
-    take out
+    Decimal(take out)
 }
 
 fn parse_json_number(raw: Bytes, mut at: u64) -> Result[Value, String] {
@@ -562,9 +562,9 @@ fn parse_json_number(raw: Bytes, mut at: u64) -> Result[Value, String] {
         }
         let v: f64 = float.from_int(acc)
         if neg {
-            return Ok(number(-v))
+            return Ok(Num(-v, SmallInteger))
         } else {
-            return Ok(number(v))
+            return Ok(Num(v, SmallInteger))
         }
     }
     let Some(s) = string.view_utf8(list.slice(raw, start, end)) else {
@@ -968,14 +968,14 @@ fn write_value[T](
         Null => append(mut out, "null"),
         Bool(true) => append(mut out, "true"),
         Bool(false) => append(mut out, "false"),
-        Num(x, text) => {
-            if string.byte_len(text) == 0 {
-                write_number(mut out, x, append, push)
-            } else {
+        Num(x, source) => {
+            if let Decimal(text) = source {
                 if float.is_sign_negative(x) {
                     push(mut out, b'-')
                 }
                 append(mut out, text)
+            } else {
+                write_number(mut out, x, append, push)
             }
         },
         Str(s) => write_quoted(mut out, s, opts.ascii, append, push),

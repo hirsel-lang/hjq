@@ -8,10 +8,12 @@ pub type ObjData: shareable {
     index: Option[Map[String, u64]],
 }
 
+pub type NumericSource: shareable = Computed | SmallInteger | Decimal(String)
+
 pub type Value: shareable =
     Null
     | Bool(bool)
-    | Num(f64, String)
+    | Num(f64, NumericSource)
     | Str(String)
     | Arr(Rc[List[Value]])
     | Obj(Rc[ObjData])
@@ -28,7 +30,7 @@ fn object_owned(take data: Rc[ObjData]) -> ObjData {
 }
 
 pub fn number(x: f64) -> Value {
-    Num(x, "")
+    Num(x, Computed)
 }
 
 pub fn array(take items: List[Value]) -> Value {
@@ -252,12 +254,12 @@ fn val_eq_depth(a: Value, b: Value, depth: u64) -> Result[bool, String] {
             Bool(y) => Ok(x == y),
             _ => Ok(false),
         },
-        Num(x, _) => match view b {
-            Num(y, _) => {
+        Num(x, sx) => match view b {
+            Num(y, sy) => {
                 if float.is_nan(x) || float.is_nan(y) {
                     Ok(false)
                 } else {
-                    Ok(float.eq(x, y))
+                    Ok(float.eq(x, y) && literal_tie(x, sx, y, sy) == Equal)
                 }
             },
             _ => Ok(false),
@@ -355,8 +357,8 @@ fn val_cmp_depth(a: Value, b: Value, depth: u64) -> Result[Order, String] {
     match view a {
         Null => Ok(Equal),
         Bool(_) => Ok(Equal),
-        Num(x, _) => match view b {
-            Num(y, _) => {
+        Num(x, sx) => match view b {
+            Num(y, sy) => {
                 let nx = float.is_nan(x)
                 let ny = float.is_nan(y)
                 if nx && ny {
@@ -370,7 +372,7 @@ fn val_cmp_depth(a: Value, b: Value, depth: u64) -> Result[Order, String] {
                 } else if float.gt(x, y) {
                     Ok(Greater)
                 } else {
-                    Ok(Equal)
+                    Ok(literal_tie(x, sx, y, sy))
                 }
             },
             _ => Ok(Equal),
@@ -436,12 +438,12 @@ fn val_contains_depth(a: Value, b: Value, depth: u64) -> Result[bool, String] {
             Bool(y) => return Ok(x == y),
             _ => {},
         },
-        Num(x, _) => match view b {
-            Num(y, _) => {
+        Num(x, sx) => match view b {
+            Num(y, sy) => {
                 if float.is_nan(x) || float.is_nan(y) {
                     return Ok(false)
                 } else {
-                    return Ok(float.eq(x, y))
+                    return Ok(float.eq(x, y) && literal_tie(x, sx, y, sy) == Equal)
                 }
             },
             _ => {},
@@ -851,7 +853,124 @@ pub fn clamp_to_i64(x: f64) -> i64 noalloc {
 
 pub fn val_neg(a: Value) -> Result[Value, String] {
     match a {
-        Num(x, text) => Ok(Num(-x, clone(text))),
+        Num(x, text) => Ok(Num(negated(x, text), clone(text))),
         _ => Error("\(val_type_name(a)) (\(val_preview(a))) cannot be negated"),
+    }
+}
+
+fn decimal_parts(s: String) -> (i64, u64, u64) {
+    let b = string.as_bytes(s)
+    let n = list.len(b)
+    let mut dot = n
+    let mut first = n
+    let mut end = 0u64
+    while end < n && b[end] != b'E' {
+        if b[end] == b'.' {
+            dot = end
+        } else if first == n && b[end] != b'0' {
+            first = end
+        }
+        end += 1
+    }
+    if first == n {
+        return (0, end, end)
+    }
+    if end < n {
+        let mut exponent = 0i64
+        for i in end + 2 .. n {
+            exponent = exponent * 10 + int.widen(b[i] - b'0')
+        }
+        if b[end + 1] == b'-' {
+            exponent = -exponent
+        }
+        return (exponent, first, end)
+    }
+    let exponent: i64 = if first < dot {
+        int.narrow(dot - first - 1)
+    } else {
+        -int.narrow(first - dot)
+    }
+    (exponent, first, end)
+}
+
+fn negated(x: f64, source: NumericSource) -> f64 {
+    if float.eq(x, 0.0) {
+        match source {
+            SmallInteger => return 0.0,
+            Decimal(text) => {
+                let (_, start, end) = decimal_parts(text)
+                if start == end {
+                    return 0.0
+                }
+            },
+            Computed => {},
+        }
+    }
+    -x
+}
+
+fn literal_order(x: f64, a: String, y: f64, b: String) -> Order {
+    let (ea, sa, za) = decimal_parts(a)
+    let (eb, sb, zb) = decimal_parts(b)
+    let sign_a: i64 = if sa == za {
+        0
+    } else if float.is_sign_negative(x) {
+        -1
+    } else {
+        1
+    }
+    let sign_b: i64 = if sb == zb {
+        0
+    } else if float.is_sign_negative(y) {
+        -1
+    } else {
+        1
+    }
+    if sign_a != sign_b {
+        return order.cmp(sign_a, sign_b)
+    }
+    if ea != eb {
+        return order.cmp(ea * sign_a, eb * sign_b)
+    }
+    let ba = string.as_bytes(a)
+    let bb = string.as_bytes(b)
+    let mut i = sa
+    let mut j = sb
+    while i < za || j < zb {
+        if i < za && ba[i] == b'.' {
+            i += 1
+        }
+        if j < zb && bb[j] == b'.' {
+            j += 1
+        }
+        let da = if i < za {
+            ba[i]
+        } else {
+            b'0'
+        }
+        let db = if j < zb {
+            bb[j]
+        } else {
+            b'0'
+        }
+        if da != db {
+            return if sign_a < 0 {
+                order.cmp(db, da)
+            } else {
+                order.cmp(da, db)
+            }
+        }
+        i += 1
+        j += 1
+    }
+    Equal
+}
+
+fn literal_tie(x: f64, a: NumericSource, y: f64, b: NumericSource) -> Order {
+    match (a, b) {
+        (Decimal(s), Decimal(t)) => literal_order(x, s, y, t),
+        (SmallInteger, Decimal(t)) => literal_order(x, format_compact(number(float.abs(x))), y, t),
+        (Decimal(s), SmallInteger) => literal_order(x, s, y, format_compact(number(float.abs(y)))),
+        _ => Equal,
     }
 }

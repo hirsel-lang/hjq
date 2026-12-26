@@ -12,6 +12,7 @@ pub fn all_builtin_specs() -> List[String] {
         "debug/1",
         "builtins/0",
         "have_decnum/0",
+        "have_literal_numbers/0",
         "env/0",
         "input/0",
         "inputs/0",
@@ -581,8 +582,8 @@ pub fn eval_builtin(
         }
         return emit(mut st, array(take out))
     }
-    if name == "have_decnum" && arity == 0 {
-        return emit(mut st, Bool(false))
+    if (name == "have_decnum" || name == "have_literal_numbers") && arity == 0 {
+        return emit(mut st, Bool(true))
     }
     if name == "env" && arity == 0 {
         return emit(mut st, object(obj_empty()))
