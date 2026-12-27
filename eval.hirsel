@@ -27,10 +27,17 @@ pub type EvalState {
     funcs: List[FuncEntry],
     cursor: InputCursor,
     depth: u64,
+    regexes: List[CompiledRegex],
 }
 
 pub fn eval_state_new() -> EvalState {
-    EvalState(vars: list.new(), funcs: list.new(), cursor: empty_input(), depth: 0)
+    EvalState(
+        vars: list.new(),
+        funcs: list.new(),
+        cursor: empty_input(),
+        depth: 0,
+        regexes: list.new(),
+    )
 }
 
 pub fn empty_env() -> EnvRef noalloc {

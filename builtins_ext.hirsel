@@ -396,16 +396,110 @@ fn parse_iso8601_epoch(s: String) -> Result[f64, EvalError] waits {
     }
 }
 
+fn emit_regex(
+    name: String,
+    mut re: CompiledRegex,
+    hay: String,
+    mut st: EvalState,
+    emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits,
+) -> Result[Flow, EvalError] waits {
+    if name == "test" {
+        let hit = regex_test(mut re, hay)?
+        let fl = emit(mut st, Bool(hit))?
+        if fl != FlowNext {
+            return Ok(fl)
+        }
+    } else if name == "match" {
+        let ms = regex_find_all(mut re, hay)?
+        let mut cursor = MatchCursor(
+            byte_pos: 0,
+            char_idx: 0,
+            order: list.with_capacity(re.group_count * 2),
+            indices: list.filled(re.group_count * 2, 0u64),
+        )
+        for mi in 0u64 .. list.len(ms) {
+            let mv = regex_match_to_value(re, hay, ms[mi], mut cursor)
+            let fl = emit(mut st, take mv)?
+            if fl != FlowNext {
+                return Ok(fl)
+            }
+        }
+    } else if name == "capture" {
+        let ms = regex_find_all(mut re, hay)?
+        for mi in 0u64 .. list.len(ms) {
+            let m = view ms[mi]
+            let mut cap_obj = obj_empty()
+            for g in 1u64 .. re.group_count + 1 {
+                if let Some(nm) = view re.group_names[g - 1] {
+                    let gs = m.slots[g * 2]
+                    let ge = m.slots[g * 2 + 1]
+                    let v = if gs == RE_NONE || ge == RE_NONE {
+                        Null
+                    } else {
+                        Str(string.from(string.slice(hay, gs, ge)))
+                    }
+                    obj_set(mut cap_obj, clone(nm), take v)
+                }
+            }
+            let fl = emit(mut st, object(take cap_obj))?
+            if fl != FlowNext {
+                return Ok(fl)
+            }
+        }
+    } else if name == "scan" {
+        let ms = regex_find_all(mut re, hay)?
+        for mi in 0u64 .. list.len(ms) {
+            let m = view ms[mi]
+            let v = if re.group_count > 0 {
+                let mut caps: List[Value] = list.with_capacity(re.group_count)
+                for g in 1u64 .. re.group_count + 1 {
+                    let gs = m.slots[g * 2]
+                    let ge = m.slots[g * 2 + 1]
+                    if gs == RE_NONE || ge == RE_NONE {
+                        list.push(mut caps, Null)
+                    } else {
+                        list.push(mut caps, Str(string.from(string.slice(hay, gs, ge))))
+                    }
+                }
+                array(take caps)
+            } else {
+                Str(string.from(string.slice(hay, m.slots[0], m.slots[1])))
+            }
+            let fl = emit(mut st, take v)?
+            if fl != FlowNext {
+                return Ok(fl)
+            }
+        }
+    } else {
+        let ms = regex_find_all(mut re, hay)?
+        let mut last = 0u64
+        for mi in 0u64 .. list.len(ms) {
+            let piece = string.from(string.slice(hay, last, ms[mi].slots[0]))
+            last = ms[mi].slots[1]
+            let fl = emit(mut st, Str(take piece))?
+            if fl != FlowNext {
+                return Ok(fl)
+            }
+        }
+        let tail = string.from(string.slice(hay, last, string.byte_len(hay)))
+        let fl = emit(mut st, Str(take tail))?
+        if fl != FlowNext {
+            return Ok(fl)
+        }
+    }
+    Ok(FlowNext)
+}
+
 fn eval_regex_sub(
     prog: Program,
-    re: CompiledRegex,
+    mut re: CompiledRegex,
     rep_expr: u64,
     input_str: String,
     env: EnvRef,
     mut st: EvalState,
     emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits,
 ) -> Result[Flow, EvalError] waits {
-    let matches = regex_find_all(re, input_str)?
+    let matches = regex_find_all(mut re, input_str)?
     if list.len(matches) == 0 {
         return emit(mut st, Str(clone(input_str)))
     }
@@ -1076,90 +1170,12 @@ pub fn eval_builtin_ext(
                 if name == "scan" || name == "splits" {
                     flags.global = true
                 }
-                let re = compile_regex(pat_s, flags)?
-                if name == "test" {
-                    let hit = regex_test(re, hay)?
-                    let fl = emit(mut st, Bool(hit))?
-                    if fl != FlowNext {
-                        return Ok(fl)
-                    }
-                } else if name == "match" {
-                    let ms = regex_find_all(re, hay)?
-                    let mut cursor = MatchCursor(
-                        byte_pos: 0,
-                        char_idx: 0,
-                        order: list.with_capacity(re.group_count * 2),
-                        indices: list.filled(re.group_count * 2, 0u64),
-                    )
-                    for mi in 0u64 .. list.len(ms) {
-                        let mv = regex_match_to_value(re, hay, ms[mi], mut cursor)
-                        let fl = emit(mut st, take mv)?
-                        if fl != FlowNext {
-                            return Ok(fl)
-                        }
-                    }
-                } else if name == "capture" {
-                    let ms = regex_find_all(re, hay)?
-                    for mi in 0u64 .. list.len(ms) {
-                        let m = view ms[mi]
-                        let mut cap_obj = obj_empty()
-                        for g in 1u64 .. re.group_count + 1 {
-                            if let Some(nm) = view re.group_names[g - 1] {
-                                let gs = m.slots[g * 2]
-                                let ge = m.slots[g * 2 + 1]
-                                let v = if gs == RE_NONE || ge == RE_NONE {
-                                    Null
-                                } else {
-                                    Str(string.from(string.slice(hay, gs, ge)))
-                                }
-                                obj_set(mut cap_obj, clone(nm), take v)
-                            }
-                        }
-                        let fl = emit(mut st, object(take cap_obj))?
-                        if fl != FlowNext {
-                            return Ok(fl)
-                        }
-                    }
-                } else if name == "scan" {
-                    let ms = regex_find_all(re, hay)?
-                    for mi in 0u64 .. list.len(ms) {
-                        let m = view ms[mi]
-                        let v = if re.group_count > 0 {
-                            let mut caps: List[Value] = list.with_capacity(re.group_count)
-                            for g in 1u64 .. re.group_count + 1 {
-                                let gs = m.slots[g * 2]
-                                let ge = m.slots[g * 2 + 1]
-                                if gs == RE_NONE || ge == RE_NONE {
-                                    list.push(mut caps, Null)
-                                } else {
-                                    list.push(mut caps, Str(string.from(string.slice(hay, gs, ge))))
-                                }
-                            }
-                            array(take caps)
-                        } else {
-                            Str(string.from(string.slice(hay, m.slots[0], m.slots[1])))
-                        }
-                        let fl = emit(mut st, take v)?
-                        if fl != FlowNext {
-                            return Ok(fl)
-                        }
-                    }
-                } else {
-                    let ms = regex_find_all(re, hay)?
-                    let mut last = 0u64
-                    for mi in 0u64 .. list.len(ms) {
-                        let piece = string.from(string.slice(hay, last, ms[mi].slots[0]))
-                        last = ms[mi].slots[1]
-                        let fl = emit(mut st, Str(take piece))?
-                        if fl != FlowNext {
-                            return Ok(fl)
-                        }
-                    }
-                    let tail = string.from(string.slice(hay, last, string.byte_len(hay)))
-                    let fl = emit(mut st, Str(take tail))?
-                    if fl != FlowNext {
-                        return Ok(fl)
-                    }
+                let mut re = take_regex(mut st, pat_s, flags)?
+                let done = emit_regex(name, mut re, hay, mut st, emit)
+                keep_regex(mut st, take re)
+                let fl = done?
+                if fl != FlowNext {
+                    return Ok(fl)
                 }
             }
         }
@@ -1186,8 +1202,10 @@ pub fn eval_builtin_ext(
                 }
                 let mut flags = parse_re_flags(fs)?
                 flags.global = true
-                let re = compile_regex(ps, flags)?
-                let ms = regex_find_all(re, hay)?
+                let mut re = take_regex(mut st, ps, flags)?
+                let found = regex_find_all(mut re, hay)
+                keep_regex(mut st, take re)
+                let ms = found?
                 let mut out: List[Value] = list.new()
                 let mut last = 0u64
                 for mi in 0u64 .. list.len(ms) {
@@ -1234,8 +1252,10 @@ pub fn eval_builtin_ext(
                 if name == "gsub" {
                     flags.global = true
                 }
-                let re = compile_regex(ps, flags)?
-                let fl = eval_regex_sub(prog, re, args[1], hay, env, mut st, emit)?
+                let mut re = take_regex(mut st, ps, flags)?
+                let done = eval_regex_sub(prog, mut re, args[1], hay, env, mut st, emit)
+                keep_regex(mut st, take re)
+                let fl = done?
                 if fl != FlowNext {
                     return Ok(fl)
                 }

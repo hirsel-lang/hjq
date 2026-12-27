@@ -2,7 +2,9 @@ const RE_NONE: u64 = 0xffffffffffffffffu64
 
 const BACKTRACK_BUDGET: u64 = 1048576
 
-pub type ReFlags {
+const KEPT_REGEXES: u64 = 8
+
+pub type ReFlags: plain + key {
     global: bool,
     icase: bool,
     dotall: bool,
@@ -42,9 +44,12 @@ pub fn parse_re_flags(s: String) -> Result[ReFlags, EvalError] {
     Ok(take f)
 }
 
-type RegexEngine = Fast(regex.Regex) | Backtrack(regex.backtrack.Regex)
+type RegexEngine =
+    Fast(regex.Regex, regex.Cache, regex.Groups)
+    | Backtrack(regex.backtrack.Regex, regex.backtrack.Scratch)
 
 pub type CompiledRegex {
+    pattern: String,
     engine: RegexEngine,
     group_count: u64,
     group_names: List[Option[String]],
@@ -363,8 +368,11 @@ pub fn compile_regex(pattern: String, flags: ReFlags) -> Result[CompiledRegex, E
         Ok(take re) => {
             let group_count = regex.group_len(re) - 1
             let group_names = extract_group_names(source, group_count, false)
+            let cache = regex.cache(re)
+            let groups = regex.groups(re)
             Ok(CompiledRegex(
-                engine: Fast(take re),
+                pattern: string.from(pattern),
+                engine: Fast(take re, take cache, take groups),
                 group_count: group_count,
                 group_names: take group_names,
                 flags: flags,
@@ -380,8 +388,10 @@ pub fn compile_regex(pattern: String, flags: ReFlags) -> Result[CompiledRegex, E
                 if let Ok(take bt) = regex.backtrack.new(source, bt_opts) {
                     let group_count = regex.backtrack.group_len(bt) - 1
                     let group_names = extract_group_names(source, group_count, true)
+                    let scratch = regex.backtrack.scratch(bt, BACKTRACK_BUDGET)
                     return Ok(CompiledRegex(
-                        engine: Backtrack(take bt),
+                        pattern: string.from(pattern),
+                        engine: Backtrack(take bt, take scratch),
                         group_count: group_count,
                         group_names: take group_names,
                         flags: flags,
@@ -391,6 +401,28 @@ pub fn compile_regex(pattern: String, flags: ReFlags) -> Result[CompiledRegex, E
             Error(runtime_err(format_regex_error(source, fast_err)))
         },
     }
+}
+
+// The compiled regex kept from an earlier call, or a new one. The caller hands it back with
+// `keep_regex`, so a filter compiles a pattern once and not once per input.
+fn take_regex(
+    mut st: EvalState,
+    pattern: String,
+    flags: ReFlags,
+) -> Result[CompiledRegex, EvalError] {
+    for i in 0u64 .. list.len(st.regexes) {
+        if st.regexes[i].flags == flags && st.regexes[i].pattern == pattern {
+            return Ok(list.remove(mut st.regexes, i))
+        }
+    }
+    compile_regex(pattern, flags)
+}
+
+fn keep_regex(mut st: EvalState, take re: CompiledRegex) {
+    if list.len(st.regexes) == KEPT_REGEXES {
+        let _ = list.remove(mut st.regexes, 0)
+    }
+    list.push(mut st.regexes, take re)
 }
 
 fn find_one_fast(
@@ -480,45 +512,39 @@ fn find_one_backtrack(
     Ok(None)
 }
 
-pub fn regex_test(re: CompiledRegex, hay_str: String) -> Result[bool, EvalError] {
+pub fn regex_test(mut re: CompiledRegex, hay_str: String) -> Result[bool, EvalError] {
     if !re.flags.ignore_empty {
-        if let Fast(rx) = view re.engine {
-            let mut cache = regex.cache(rx)
+        if let Fast(rx, mut cache, _) = re.engine {
             return Ok(regex.is_match(rx, mut cache, hay_str, 0))
         }
     }
-    match regex_find_from(re, hay_str, 0)? {
+    match regex_find_from(mut re, hay_str, 0)? {
         Some(_) => Ok(true),
         None => Ok(false),
     }
 }
 
-pub fn regex_find_from(
-    re: CompiledRegex,
+fn regex_find_from(
+    mut re: CompiledRegex,
     hay_str: String,
     start_byte: u64,
 ) -> Result[Option[ReMatch], EvalError] {
-    match view re.engine {
-        Fast(rx) => {
-            let mut cache = regex.cache(rx)
-            let mut groups = regex.groups(rx)
+    match re.engine {
+        Fast(rx, mut cache, mut groups) => {
             Ok(find_one_fast(rx, mut cache, mut groups, hay_str, start_byte, re.flags.ignore_empty))
         },
-        Backtrack(bt) => {
-            let mut scratch = regex.backtrack.scratch(bt, BACKTRACK_BUDGET)
+        Backtrack(bt, mut scratch) => {
             find_one_backtrack(bt, mut scratch, hay_str, start_byte, re.flags.ignore_empty)
         },
     }
 }
 
-pub fn regex_find_all(re: CompiledRegex, hay_str: String) -> Result[List[ReMatch], EvalError] {
+pub fn regex_find_all(mut re: CompiledRegex, hay_str: String) -> Result[List[ReMatch], EvalError] {
     let mut out: List[ReMatch] = list.new()
     let n = string.byte_len(hay_str)
     let mut pos = 0u64
-    match view re.engine {
-        Fast(rx) => {
-            let mut cache = regex.cache(rx)
-            let mut groups = regex.groups(rx)
+    match re.engine {
+        Fast(rx, mut cache, mut groups) => {
             loop {
                 let Some(
                     take m,
@@ -550,8 +576,7 @@ pub fn regex_find_all(re: CompiledRegex, hay_str: String) -> Result[List[ReMatch
                 }
             }
         },
-        Backtrack(bt) => {
-            let mut scratch = regex.backtrack.scratch(bt, BACKTRACK_BUDGET)
+        Backtrack(bt, mut scratch) => {
             loop {
                 let Some(
                     take m,

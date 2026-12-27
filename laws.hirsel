@@ -1288,8 +1288,8 @@ fn regex_flags_and_engine_invariants() waits {
             assert(re.group_names[g] == want_names[g])
             if let Some(nm) = view re.group_names[g] {
                 let engine_idx = match view re.engine {
-                    Fast(rx) => regex.group_index(rx, nm),
-                    Backtrack(bt) => regex.backtrack.group_index(bt, nm),
+                    Fast(rx, _, _) => regex.group_index(rx, nm),
+                    Backtrack(bt, _) => regex.backtrack.group_index(bt, nm),
                 }
                 assert(engine_idx == Some(g + 1))
             }
