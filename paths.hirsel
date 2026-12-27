@@ -190,7 +190,7 @@ fn getpath_borrow(cur: Value, path: List[Value], idx: u64) -> Result[Value, Eval
         Str(k) => match cur {
             Null => getpath_borrow(Null, path, idx + 1),
             Obj(o) => match obj_find(o, k) {
-                Some(pos) => getpath_borrow(o.entries[pos].val, path, idx + 1),
+                Some(pos) => getpath_borrow(o.vals[pos], path, idx + 1),
                 None => getpath_borrow(Null, path, idx + 1),
             },
             hjq.Bool(..)
@@ -346,16 +346,11 @@ fn setpath_mut_rec(
                 match obj_find(o, k) {
                     Some(pos) => {
                         if is_last {
-                            o.entries[pos].val = take new_val
+                            o.vals[pos] = take new_val
                             root = object(take o)
                             Ok(())
                         } else {
-                            let res = setpath_mut_rec(
-                                mut o.entries[pos].val,
-                                path,
-                                idx + 1,
-                                take new_val,
-                            )
+                            let res = setpath_mut_rec(mut o.vals[pos], path, idx + 1, take new_val)
                             root = object(take o)
                             res
                         }
@@ -565,12 +560,7 @@ fn add_at_path_mut_rec(
                 let mut o = object_owned(take ox)
                 match obj_find(o, k) {
                     Some(pos) => {
-                        let res = add_at_path_mut_rec(
-                            mut o.entries[pos].val,
-                            path,
-                            idx + 1,
-                            rhs_val,
-                        )
+                        let res = add_at_path_mut_rec(mut o.vals[pos], path, idx + 1, rhs_val)
                         root = object(take o)
                         res
                     },
@@ -702,7 +692,7 @@ fn delpath_one_mut(mut root: Value, path: List[Value], idx: u64) -> Result[(), E
                     obj_delete(mut o, k)
                     Ok(())
                 } else if let Some(pos) = obj_find(o, k) {
-                    delpath_one_mut(mut o.entries[pos].val, path, idx + 1)
+                    delpath_one_mut(mut o.vals[pos], path, idx + 1)
                 } else {
                     Ok(())
                 }
@@ -855,7 +845,7 @@ fn normalize_path_borrow(cur: Value, path: List[Value], idx: u64, mut out: List[
             if let Str(k) = view path[idx] {
                 list.push(mut out, Str(clone(k)))
                 match obj_find(o, k) {
-                    Some(pos) => normalize_path_borrow(o.entries[pos].val, path, idx + 1, mut out),
+                    Some(pos) => normalize_path_borrow(o.vals[pos], path, idx + 1, mut out),
                     None => normalize_path_borrow(Null, path, idx + 1, mut out),
                 }
                 return

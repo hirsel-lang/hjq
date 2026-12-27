@@ -427,7 +427,7 @@ fn with_static_access(
                 return match input {
                     Null => cb(Null),
                     Obj(o) => match obj_find(o, key) {
-                        Some(idx) => cb(o.entries[idx].val),
+                        Some(idx) => cb(o.vals[idx]),
                         None => cb(Null),
                     },
                     hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) | hjq.Arr(..) => {
@@ -449,7 +449,7 @@ fn with_static_access(
                     match bv {
                         Null => cb(Null),
                         Obj(o) => match obj_find(o, key) {
-                            Some(idx) => cb(o.entries[idx].val),
+                            Some(idx) => cb(o.vals[idx]),
                             None => cb(Null),
                         },
                         hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) | hjq.Arr(..) => {
@@ -650,7 +650,7 @@ fn with_index_borrow(
         Obj(o) => {
             if let Str(k) = view idx_v {
                 return match obj_find(o, k) {
-                    Some(idx) => cb(mut st, o.entries[idx].val),
+                    Some(idx) => cb(mut st, o.vals[idx]),
                     None => cb(mut st, Null),
                 }
             }
@@ -704,7 +704,7 @@ fn with_direct_access(
                 return match input {
                     Null => cb(mut st, Null),
                     Obj(o) => match obj_find(o, key) {
-                        Some(idx) => cb(mut st, o.entries[idx].val),
+                        Some(idx) => cb(mut st, o.vals[idx]),
                         None => cb(mut st, Null),
                     },
                     hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) | hjq.Arr(..) => {
@@ -728,7 +728,7 @@ fn with_direct_access(
                     match bv {
                         Null => cb(mut st, Null),
                         Obj(o) => match obj_find(o, key) {
-                            Some(idx) => cb(mut st, o.entries[idx].val),
+                            Some(idx) => cb(mut st, o.vals[idx]),
                             None => cb(mut st, Null),
                         },
                         hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) | hjq.Arr(..) => {
@@ -827,7 +827,7 @@ fn with_direct_access(
                     return match input {
                         Null => cb(mut st, Null),
                         Obj(o) => match obj_find(o, k) {
-                            Some(idx) => cb(mut st, o.entries[idx].val),
+                            Some(idx) => cb(mut st, o.vals[idx]),
                             None => cb(mut st, Null),
                         },
                         hjq.Bool(..)
@@ -848,7 +848,7 @@ fn with_direct_access(
                         match bv {
                             Null => cb(mut st, Null),
                             Obj(o) => match obj_find(o, k) {
-                                Some(idx) => cb(mut st, o.entries[idx].val),
+                                Some(idx) => cb(mut st, o.vals[idx]),
                                 None => cb(mut st, Null),
                             },
                             hjq.Bool(..)
@@ -1119,8 +1119,8 @@ fn eval_recurse_val(
             Ok(FlowNext)
         },
         Obj(o) => {
-            for i in 0u64 .. list.len(o.entries) {
-                let fl = eval_recurse_val(o.entries[i].val, mut st, emit)?
+            for i in 0u64 .. list.len(o.vals) {
+                let fl = eval_recurse_val(o.vals[i], mut st, emit)?
                 if fl != FlowNext {
                     return Ok(fl)
                 }
@@ -1172,6 +1172,28 @@ fn eval_interp_rec(
     }
 }
 
+/// How many values `.[]` gives for `input`; 0 for any other expression.
+fn iterated_len(prog: Program, id: u64, input: Value) -> u64 noalloc {
+    if let EIter(base, _) = view prog.exprs[id] {
+        if let EIdentity = view prog.exprs[base] {
+            if let Arr(xs) = view input {
+                return list.len(xs)
+            }
+            if let Obj(o) = view input {
+                return list.len(o.vals)
+            }
+        }
+    }
+    0
+}
+
+fn literal_object(prog: Program, id: u64, cap: u64) -> ObjData {
+    match view prog.literals[id] {
+        Some(shape) => ObjData(shape: rc.share(shape), vals: list.with_capacity(cap)),
+        None => obj_with_capacity(cap),
+    }
+}
+
 fn eval_obj_pairs_rec(
     prog: Program,
     pairs: List[ObjPair],
@@ -1193,13 +1215,13 @@ fn eval_obj_pairs_rec(
                     return Ok(FlowNext)
                 }
                 let mut next = take cur
-                obj_set(mut next, clone(kname), take v)
+                obj_fill(mut next, kname, take v)
                 return eval_obj_pairs_rec(prog, pairs, idx + 1, take next, input, env, mut st, emit)
             }
             let mut vals = eval_collect(prog, pair.val, input, env, mut st)?
             for i in 0u64 .. list.len(vals) {
                 let mut next = obj_clone(cur)
-                obj_set(mut next, clone(kname), replace(mut vals[i], Null))
+                obj_fill(mut next, kname, replace(mut vals[i], Null))
                 let fl = eval_obj_pairs_rec(
                     prog,
                     pairs,
@@ -1466,9 +1488,9 @@ fn push_recurse_paths_direct(v: Value, mut path: List[Value], mut out: List[List
             }
         },
         Obj(o) => {
-            for i in 0u64 .. list.len(o.entries) {
-                list.push(mut path, Str(clone(o.entries[i].key)))
-                push_recurse_paths_direct(o.entries[i].val, mut path, mut out)
+            for i in 0u64 .. list.len(o.vals) {
+                list.push(mut path, Str(clone(o.shape.keys[i])))
+                push_recurse_paths_direct(o.vals[i], mut path, mut out)
                 list.truncate(mut path, saved)
             }
         },
@@ -1502,14 +1524,7 @@ fn walk_seg_chain_into(
                     match obj_find(o, key) {
                         Some(
                             pos,
-                        ) => walk_seg_chain_into(
-                            prog,
-                            segs,
-                            idx + 1,
-                            o.entries[pos].val,
-                            take p,
-                            mut out,
-                        ),
+                        ) => walk_seg_chain_into(prog, segs, idx + 1, o.vals[pos], take p, mut out),
                         None => walk_seg_chain_into(prog, segs, idx + 1, Null, take p, mut out),
                     }
                 }
@@ -1608,7 +1623,7 @@ fn walk_seg_chain_into(
                                 prog,
                                 segs,
                                 idx + 1,
-                                o.entries[pos].val,
+                                o.vals[pos],
                                 take p,
                                 mut out,
                             ),
@@ -1715,7 +1730,7 @@ fn eval_static_single_path(
                             cb(Null, mut path)
                         } else {
                             match obj_find(o, key) {
-                                Some(pos) => cb(o.entries[pos].val, mut path),
+                                Some(pos) => cb(o.vals[pos], mut path),
                                 None => cb(Null, mut path),
                             }
                         }
@@ -1749,7 +1764,7 @@ fn eval_static_single_path(
                                 cb(Null, mut path)
                             } else {
                                 match obj_find(o, key) {
-                                    Some(pos) => cb(o.entries[pos].val, mut path),
+                                    Some(pos) => cb(o.vals[pos], mut path),
                                     None => cb(Null, mut path),
                                 }
                             }
@@ -2101,19 +2116,12 @@ pub fn eval_paths_collect(
                             Ok(take out)
                         },
                         Obj(o) => {
-                            let n = list.len(o.entries)
+                            let n = list.len(o.vals)
                             let mut out: List[List[Value]] = list.with_capacity(n)
                             for j in 0u64 .. n {
                                 let mut p: List[Value] = list.with_capacity(1 + seg_n)
-                                list.push(mut p, Str(clone(o.entries[j].key)))
-                                walk_seg_chain_into(
-                                    prog,
-                                    segs,
-                                    0,
-                                    o.entries[j].val,
-                                    take p,
-                                    mut out,
-                                )?
+                                list.push(mut p, Str(clone(o.shape.keys[j])))
+                                walk_seg_chain_into(prog, segs, 0, o.vals[j], take p, mut out)?
                             }
                             Ok(take out)
                         },
@@ -2235,9 +2243,9 @@ fn walk_recurse_paths(
             }
         },
         Obj(o) => {
-            for i in 0u64 .. list.len(o.entries) {
-                list.push(mut path, Str(clone(o.entries[i].key)))
-                let res = walk_recurse_paths(o.entries[i].val, mut path, mut st, emit)
+            for i in 0u64 .. list.len(o.vals) {
+                list.push(mut path, Str(clone(o.shape.keys[i])))
+                let res = walk_recurse_paths(o.vals[i], mut path, mut st, emit)
                 truncate_path(mut path, saved)
                 res?
             }
@@ -2264,7 +2272,7 @@ fn with_getpath_from(
         Obj(o) => {
             if let Str(k) = view path[start] {
                 return match obj_find(o, k) {
-                    Some(idx) => with_getpath_from(o.entries[idx].val, path, start + 1, cb),
+                    Some(idx) => with_getpath_from(o.vals[idx], path, start + 1, cb),
                     None => cb(Null),
                 }
             }
@@ -2346,7 +2354,7 @@ fn emit_field_path(
                 emit(Null, None, mut path, mut st)
             } else {
                 match obj_find(o, key) {
-                    Some(idx) => emit(o.entries[idx].val, None, mut path, mut st),
+                    Some(idx) => emit(o.vals[idx], None, mut path, mut st),
                     None => emit(Null, None, mut path, mut st),
                 }
             }
@@ -2395,7 +2403,7 @@ fn emit_index_one_path(
                     emit(Null, None, mut path, mut st)
                 } else {
                     match obj_find(o, k) {
-                        Some(idx) => emit(o.entries[idx].val, None, mut path, mut st),
+                        Some(idx) => emit(o.vals[idx], None, mut path, mut st),
                         None => emit(Null, None, mut path, mut st),
                     }
                 }
@@ -2568,9 +2576,9 @@ fn emit_iter_path(
             Ok(())
         },
         Obj(o) => {
-            for j in 0u64 .. list.len(o.entries) {
-                list.push(mut path, Str(clone(o.entries[j].key)))
-                let res = emit(o.entries[j].val, None, mut path, mut st)
+            for j in 0u64 .. list.len(o.vals) {
+                list.push(mut path, Str(clone(o.shape.keys[j])))
+                let res = emit(o.vals[j], None, mut path, mut st)
                 truncate_path(mut path, saved)
                 res?
             }
@@ -4119,8 +4127,8 @@ pub fn eval_expr_owned(
                     KeyLit(kname),
                     EIdentity,
                 ) = (view pairs[0].key, view prog.exprs[pairs[0].val]) {
-                    let mut o = obj_empty()
-                    obj_set(mut o, clone(kname), take input)
+                    let mut o = literal_object(prog, expr_id, 1)
+                    obj_fill(mut o, kname, take input)
                     return emit(mut st, object(take o))
                 }
             }
@@ -4924,8 +4932,8 @@ fn eval_expr_step(
                         Ok(StepDone(FlowNext))
                     },
                     Obj(o) => {
-                        for i in 0u64 .. list.len(o.entries) {
-                            let fl = emit(mut st, val_clone(o.entries[i].val))?
+                        for i in 0u64 .. list.len(o.vals) {
+                            let fl = emit(mut st, val_clone(o.vals[i]))?
                             if fl != FlowNext {
                                 return Ok(StepDone(take fl))
                             }
@@ -4962,8 +4970,8 @@ fn eval_expr_step(
                                 Ok(FlowNext)
                             },
                             Obj(o) => {
-                                for i in 0u64 .. list.len(o.entries) {
-                                    let fl = emit(mut st, val_clone(o.entries[i].val))?
+                                for i in 0u64 .. list.len(o.vals) {
+                                    let fl = emit(mut st, val_clone(o.vals[i]))?
                                     if fl != FlowNext {
                                         return Ok(fl)
                                     }
@@ -5002,8 +5010,8 @@ fn eval_expr_step(
                             Ok(FlowNext)
                         },
                         Obj(o) => {
-                            for i in 0u64 .. list.len(o.entries) {
-                                let fl = emit(mut st, val_clone(o.entries[i].val))?
+                            for i in 0u64 .. list.len(o.vals) {
+                                let fl = emit(mut st, val_clone(o.vals[i]))?
                                 if fl != FlowNext {
                                     return Ok(fl)
                                 }
@@ -5034,7 +5042,7 @@ fn eval_expr_step(
         EArr(opt_inner) => match opt_inner {
             None => Ok(StepDone(emit(mut st, array(list.new()))?)),
             Some(inner) => {
-                let mut items: List[Value] = list.new()
+                let mut items: List[Value] = list.with_capacity(iterated_len(prog, inner, input))
                 let fl = eval_expr(
                     prog,
                     inner,
@@ -5057,7 +5065,7 @@ fn eval_expr_step(
                 prog,
                 pairs,
                 0,
-                obj_with_capacity(list.len(pairs)),
+                literal_object(prog, expr_id, list.len(pairs)),
                 input,
                 env,
                 mut st,

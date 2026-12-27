@@ -250,13 +250,14 @@ fn eval_walk(
             eval_expr(prog, f_expr, array(take next_arr), env, mut st, emit)
         },
         Obj(o) => {
-            let mut next_entries: List[ObjEntry] = list.with_capacity(list.len(o.entries))
-            for i in 0u64 .. list.len(o.entries) {
+            let mut vals: List[Value] = list.with_capacity(list.len(o.vals))
+            let mut dropped: List[u64] = list.new()
+            for i in 0u64 .. list.len(o.vals) {
                 let mut got: Option[Value] = None
                 let _ = eval_walk(
                     prog,
                     f_expr,
-                    o.entries[i].val,
+                    o.vals[i],
                     env,
                     mut st,
                     scoped fn(mut st: EvalState, take wv: Value) -> Result[Flow, EvalError] waits {
@@ -265,17 +266,17 @@ fn eval_walk(
                     },
                 )?
                 if let Some(take wv) = take got {
-                    list.push(
-                        mut next_entries,
-                        ObjEntry(key: clone(o.entries[i].key), val: take wv),
-                    )
+                    list.push(mut vals, take wv)
+                } else {
+                    list.push(mut vals, Null)
+                    list.push(mut dropped, i)
                 }
             }
-            let mut next_obj = ObjData(entries: take next_entries, index: None)
-            if list.len(next_obj.entries) > OBJ_INDEX_THRESHOLD {
-                obj_promote(mut next_obj)
+            let mut next = ObjData(shape: rc.share(o.shape), vals: take vals)
+            for i in dropped {
+                obj_delete(mut next, o.shape.keys[i])
             }
-            eval_expr(prog, f_expr, object(take next_obj), env, mut st, emit)
+            eval_expr(prog, f_expr, object(take next), env, mut st, emit)
         },
         Null => eval_expr(prog, f_expr, Null, env, mut st, emit),
         Bool(b) => eval_expr(prog, f_expr, Bool(b), env, mut st, emit),
@@ -396,10 +397,10 @@ fn emit_all_paths(
             Ok(FlowNext)
         },
         Obj(o) => {
-            for i in 0u64 .. list.len(o.entries) {
-                list.push(mut path, Str(clone(o.entries[i].key)))
+            for i in 0u64 .. list.len(o.vals) {
+                list.push(mut path, Str(clone(o.shape.keys[i])))
                 let result = emit_all_paths(
-                    o.entries[i].val,
+                    o.vals[i],
                     mut path,
                     only_leaves,
                     prog,
@@ -657,7 +658,7 @@ pub fn eval_builtin(
             Null => emit(mut st, number(0.0)),
             Str(s) => emit(mut st, number(float.from_int(str_char_len(s)))),
             Arr(xs) => emit(mut st, number(float.from_int(list.len(xs)))),
-            Obj(o) => emit(mut st, number(float.from_int(list.len(o.entries)))),
+            Obj(o) => emit(mut st, number(float.from_int(list.len(o.vals)))),
             Num(x, text) => emit(mut st, Num(float.abs(x), clone(text))),
             Bool(_) => Error(runtime_err("boolean (\(val_preview(input))) has no length")),
         }
@@ -809,7 +810,7 @@ pub fn eval_builtin(
                 let ord = obj_sorted_indices(o)
                 let mut out: List[Value] = list.with_capacity(list.len(ord))
                 for i in 0u64 .. list.len(ord) {
-                    list.push(mut out, Str(clone(o.entries[ord[i]].key)))
+                    list.push(mut out, Str(clone(o.shape.keys[ord[i]])))
                 }
                 emit(mut st, array(take out))
             },
@@ -834,10 +835,10 @@ pub fn eval_builtin(
                 emit(mut st, array(take out))
             },
             Obj(o) => {
-                let n = list.len(o.entries)
+                let n = list.len(o.vals)
                 let mut out: List[Value] = list.with_capacity(n)
                 for i in 0u64 .. n {
-                    list.push(mut out, Str(clone(o.entries[i].key)))
+                    list.push(mut out, Str(clone(o.shape.keys[i])))
                 }
                 emit(mut st, array(take out))
             },
@@ -949,11 +950,11 @@ pub fn eval_builtin(
                 return emit(mut st, array(take out))
             },
             Obj(o) => {
-                for i in 0u64 .. list.len(o.entries) {
+                for i in 0u64 .. list.len(o.vals) {
                     let fl = eval_expr(
                         prog,
                         args[0],
-                        o.entries[i].val,
+                        o.vals[i],
                         env,
                         mut st,
                         scoped fn(
@@ -1008,12 +1009,12 @@ pub fn eval_builtin(
             },
             Obj(o) => {
                 let mut out = obj_empty()
-                for i in 0u64 .. list.len(o.entries) {
+                for i in 0u64 .. list.len(o.vals) {
                     let mut got: Option[Value] = None
                     let fl = eval_expr(
                         prog,
                         args[0],
-                        o.entries[i].val,
+                        o.vals[i],
                         env,
                         mut st,
                         scoped fn(
@@ -1028,7 +1029,7 @@ pub fn eval_builtin(
                         return Ok(FlowHalt(c))
                     }
                     if let Some(take v) = take got {
-                        obj_set(mut out, clone(o.entries[i].key), take v)
+                        obj_set(mut out, clone(o.shape.keys[i]), take v)
                     }
                 }
                 return emit(mut st, object(take out))
@@ -1043,12 +1044,12 @@ pub fn eval_builtin(
     if name == "to_entries" && arity == 0 {
         return match input {
             Obj(o) => {
-                let n = list.len(o.entries)
+                let n = list.len(o.vals)
                 let mut out: List[Value] = list.with_capacity(n)
                 for i in 0u64 .. n {
                     let mut e = obj_empty()
-                    obj_set(mut e, "key", Str(clone(o.entries[i].key)))
-                    obj_set(mut e, "value", val_clone(o.entries[i].val))
+                    obj_set(mut e, "key", Str(clone(o.shape.keys[i])))
+                    obj_set(mut e, "value", val_clone(o.vals[i]))
                     list.push(mut out, object(take e))
                 }
                 emit(mut st, array(take out))
@@ -1117,10 +1118,10 @@ pub fn eval_builtin(
             return Error(runtime_err("\(val_type_name(input)) (\(val_preview(input))) has no keys"))
         }
         let mut out = obj_empty()
-        for i in 0u64 .. list.len(o.entries) {
+        for i in 0u64 .. list.len(o.vals) {
             let mut e = obj_empty()
-            obj_set(mut e, "key", Str(clone(o.entries[i].key)))
-            obj_set(mut e, "value", val_clone(o.entries[i].val))
+            obj_set(mut e, "key", Str(clone(o.shape.keys[i])))
+            obj_set(mut e, "value", val_clone(o.vals[i]))
             let mapped = eval_collect(prog, args[0], object(take e), env, mut st)?
             for j in 0u64 .. list.len(mapped) {
                 let Obj(me) = view mapped[j] else {
@@ -2162,9 +2163,9 @@ pub fn eval_builtin(
                 }
             },
             Obj(o) => {
-                for i in 0u64 .. list.len(o.entries) {
-                    let kv = eval_single(prog, args[0], o.entries[i].val, env, mut st)?
-                    obj_set(mut out, val_tostring(kv), val_clone(o.entries[i].val))
+                for i in 0u64 .. list.len(o.vals) {
+                    let kv = eval_single(prog, args[0], o.vals[i], env, mut st)?
+                    obj_set(mut out, val_tostring(kv), val_clone(o.vals[i]))
                 }
             },
             hjq.Null | hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) => {

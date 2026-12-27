@@ -1,11 +1,11 @@
-pub type ObjEntry: shareable {
-    key: String,
-    val: Value,
+pub type Shape: shareable {
+    keys: List[String],
+    index: Option[Map[String, u64]],
 }
 
 pub type ObjData: shareable {
-    entries: List[ObjEntry],
-    index: Option[Map[String, u64]],
+    shape: Rc[Shape],
+    vals: List[Value],
 }
 
 pub type NumericSource: shareable = Computed | SmallInteger | Decimal(String)
@@ -46,51 +46,85 @@ fn array_owned(take items: Rc[List[Value]]) -> List[Value] {
 
 const OBJ_INDEX_THRESHOLD: u64 = 24
 
+fn shape_empty() -> Shape {
+    Shape(keys: list.new(), index: None)
+}
+
+fn shape_find(s: Shape, key: String) -> Option[u64] {
+    if let Some(idx) = view s.index {
+        return match map.get(idx, key) {
+            Some(v) => Some(v),
+            None => None,
+        }
+    }
+    for i in 0u64 .. list.len(s.keys) {
+        if s.keys[i] == key {
+            return Some(i)
+        }
+    }
+    None
+}
+
+fn shape_add(mut s: Shape, take key: String) {
+    let pos = list.len(s.keys)
+    if pos >= OBJ_INDEX_THRESHOLD {
+        shape_index(mut s)
+    }
+    if let Some(mut idx) = s.index {
+        map.insert(mut idx, clone(key), pos)
+    }
+    list.push(mut s.keys, take key)
+}
+
+fn shape_index(mut s: Shape) {
+    if let None = view s.index {
+        let mut idx: Map[String, u64] = map.new()
+        for i in 0u64 .. list.len(s.keys) {
+            map.insert(mut idx, clone(s.keys[i]), i)
+        }
+        s.index = Some(take idx)
+    }
+}
+
+fn shape_prefix(s: Shape, n: u64) -> Shape {
+    let mut keys: List[String] = list.with_capacity(order.max(n + 1, 8))
+    for i in 0u64 .. n {
+        list.push(mut keys, clone(s.keys[i]))
+    }
+    let mut out = Shape(keys: take keys, index: None)
+    if n > OBJ_INDEX_THRESHOLD {
+        shape_index(mut out)
+    }
+    take out
+}
+
+fn edit_shape(mut o: ObjData, edit: scoped fn(mut Shape)) {
+    if let Some(()) = rc.with_unique(mut o.shape, edit) {
+        return
+    }
+    let mut own = shape_prefix(o.shape, list.len(o.shape.keys))
+    edit(mut own)
+    o.shape = rc.new(take own)
+}
+
 pub fn obj_empty() -> ObjData {
-    ObjData(entries: list.new(), index: None)
+    ObjData(shape: rc.new(shape_empty()), vals: list.new())
 }
 
 pub fn obj_with_capacity(cap: u64) -> ObjData {
-    let entries: List[ObjEntry] = list.with_capacity(cap)
-    if cap > OBJ_INDEX_THRESHOLD {
-        ObjData(entries: take entries, index: Some(map.new()))
-    } else {
-        ObjData(entries: take entries, index: None)
-    }
-}
-
-pub fn obj_promote(mut o: ObjData) {
-    if let None = view o.index {
-        let mut idx: Map[String, u64] = map.new()
-        let n = list.len(o.entries)
-        for i in 0u64 .. n {
-            map.insert(mut idx, clone(o.entries[i].key), i)
-        }
-        o.index = Some(take idx)
-    }
+    ObjData(
+        shape: rc.new(Shape(keys: list.with_capacity(cap), index: None)),
+        vals: list.with_capacity(cap),
+    )
 }
 
 pub fn obj_find(o: ObjData, key: String) -> Option[u64] {
-    match view o.index {
-        Some(idx) => match map.get(idx, key) {
-            Some(v) => Some(v),
-            None => None,
-        },
-        None => {
-            let n = list.len(o.entries)
-            for i in 0u64 .. n {
-                if o.entries[i].key == key {
-                    return Some(i)
-                }
-            }
-            None
-        },
-    }
+    shape_find(o.shape, key)
 }
 
 pub fn obj_get(o: ObjData, key: String) -> Option[Value] {
     match obj_find(o, key) {
-        Some(i) => Some(val_clone(o.entries[i].val)),
+        Some(i) => Some(val_clone(o.vals[i])),
         None => None,
     }
 }
@@ -103,22 +137,27 @@ pub fn obj_has(o: ObjData, key: String) -> bool {
 }
 
 pub fn obj_set(mut o: ObjData, take key: String, take val: Value) {
-    match obj_find(o, key) {
-        Some(i) => {
-            o.entries[i].val = take val
+    if let Some(i) = obj_find(o, key) {
+        o.vals[i] = take val
+        return
+    }
+    let mut added = take key
+    edit_shape(
+        mut o,
+        scoped fn(mut s: Shape) {
+            shape_add(mut s, replace(mut added, string.new()))
         },
-        None => {
-            let pos = list.len(o.entries)
-            if pos >= OBJ_INDEX_THRESHOLD {
-                obj_promote(mut o)
-            }
-            if let Some(take idx) = replace(mut o.index, None) {
-                let mut idx_m = take idx
-                map.insert(mut idx_m, clone(key), pos)
-                o.index = Some(take idx_m)
-            }
-            list.push(mut o.entries, ObjEntry(key: take key, val: take val))
-        },
+    )
+    list.push(mut o.vals, take val)
+}
+
+/// Sets the next member of an object literal. A literal with distinct constant keys starts with all
+/// its keys and no values.
+fn obj_fill(mut o: ObjData, key: String, take val: Value) {
+    if list.len(o.vals) < list.len(o.shape.keys) {
+        list.push(mut o.vals, take val)
+    } else {
+        obj_set(mut o, clone(key), take val)
     }
 }
 
@@ -126,40 +165,29 @@ pub fn obj_delete(mut o: ObjData, key: String) {
     let Some(pos) = obj_find(o, key) else {
         return
     }
-    let _ = list.remove(mut o.entries, pos)
-    if let Some(take idx) = replace(mut o.index, None) {
-        let mut idx_m = take idx
-        let _ = map.remove(mut idx_m, key)
-        let n = list.len(o.entries)
-        for i in pos .. n {
-            let _ = map.update(
-                mut idx_m,
-                o.entries[i].key,
-                fn(mut old: u64) {
-                    old -= 1
-                },
-            )
-        }
-        o.index = Some(take idx_m)
-    }
+    let _ = list.remove(mut o.vals, pos)
+    edit_shape(
+        mut o,
+        scoped fn(mut s: Shape) {
+            let _ = list.remove(mut s.keys, pos)
+            if let Some(mut idx) = s.index {
+                let _ = map.remove(mut idx, key)
+                for i in pos .. list.len(s.keys) {
+                    let _ = map.update(
+                        mut idx,
+                        s.keys[i],
+                        fn(mut old: u64) {
+                            old -= 1
+                        },
+                    )
+                }
+            }
+        },
+    )
 }
 
 pub fn obj_clone(o: ObjData) -> ObjData {
-    let n = list.len(o.entries)
-    let mut entries: List[ObjEntry] = list.with_capacity(n)
-    for i in 0u64 .. n {
-        list.push(
-            mut entries,
-            ObjEntry(key: clone(o.entries[i].key), val: val_clone(o.entries[i].val)),
-        )
-    }
-    if n > OBJ_INDEX_THRESHOLD {
-        let mut out = ObjData(entries: take entries, index: None)
-        obj_promote(mut out)
-        take out
-    } else {
-        ObjData(entries: take entries, index: None)
-    }
+    ObjData(shape: rc.share(o.shape), vals: val_clone_list(o.vals))
 }
 
 pub fn val_clone(v: Value) -> Value {
@@ -283,14 +311,14 @@ fn val_eq_depth(a: Value, b: Value, depth: u64) -> Result[bool, String] {
         },
         Obj(ox) => match view b {
             Obj(oy) => {
-                let n = list.len(ox.entries)
-                if n != list.len(oy.entries) {
+                let n = list.len(ox.vals)
+                if n != list.len(oy.vals) {
                     return Ok(false)
                 }
                 for i in 0u64 .. n {
-                    match obj_find(oy, ox.entries[i].key) {
+                    match obj_find(oy, ox.shape.keys[i]) {
                         Some(j) => {
-                            if !val_eq_depth(ox.entries[i].val, oy.entries[j].val, depth + 1)? {
+                            if !val_eq_depth(ox.vals[i], oy.vals[j], depth + 1)? {
                                 return Ok(false)
                             }
                         },
@@ -305,7 +333,7 @@ fn val_eq_depth(a: Value, b: Value, depth: u64) -> Result[bool, String] {
 }
 
 pub fn obj_sorted_indices(o: ObjData) -> List[u64] {
-    let n = list.len(o.entries)
+    let n = list.len(o.vals)
     let mut idxs: List[u64] = list.with_capacity(n)
     for i in 0u64 .. n {
         list.push(mut idxs, i)
@@ -313,10 +341,7 @@ pub fn obj_sorted_indices(o: ObjData) -> List[u64] {
     list.sort(
         mut idxs,
         scoped fn(ai: u64, bi: u64) -> Order {
-            list.compare_bytes(
-                string.as_bytes(o.entries[ai].key),
-                string.as_bytes(o.entries[bi].key),
-            )
+            list.compare_bytes(string.as_bytes(o.shape.keys[ai]), string.as_bytes(o.shape.keys[bi]))
         },
     )
     take idxs
@@ -416,8 +441,8 @@ fn val_cmp_depth(a: Value, b: Value, depth: u64) -> Result[Order, String] {
                 }
                 for i in 0u64 .. m {
                     let c = list.compare_bytes(
-                        string.as_bytes(ox.entries[kx[i]].key),
-                        string.as_bytes(oy.entries[ky[i]].key),
+                        string.as_bytes(ox.shape.keys[kx[i]]),
+                        string.as_bytes(oy.shape.keys[ky[i]]),
                     )
                     if c != Equal {
                         return Ok(c)
@@ -427,7 +452,7 @@ fn val_cmp_depth(a: Value, b: Value, depth: u64) -> Result[Order, String] {
                     return Ok(order.cmp(nx, ny))
                 }
                 for i in 0u64 .. nx {
-                    let c = val_cmp_depth(ox.entries[kx[i]].val, oy.entries[ky[i]].val, depth + 1)?
+                    let c = val_cmp_depth(ox.vals[kx[i]], oy.vals[ky[i]], depth + 1)?
                     if c != Equal {
                         return Ok(c)
                     }
@@ -495,15 +520,11 @@ fn val_contains_depth(a: Value, b: Value, depth: u64) -> Result[bool, String] {
         },
         Obj(ox) => match view b {
             Obj(oy) => {
-                let ny = list.len(oy.entries)
+                let ny = list.len(oy.vals)
                 for j in 0u64 .. ny {
-                    match obj_find(ox, oy.entries[j].key) {
+                    match obj_find(ox, oy.shape.keys[j]) {
                         Some(i) => {
-                            if !val_contains_depth(
-                                ox.entries[i].val,
-                                oy.entries[j].val,
-                                depth + 1,
-                            )? {
+                            if !val_contains_depth(ox.vals[i], oy.vals[j], depth + 1)? {
                                 return Ok(false)
                             }
                         },
@@ -533,9 +554,9 @@ pub fn val_preview(v: Value) -> String {
 }
 
 pub fn obj_merge_shallow_into(mut out: ObjData, b: ObjData) {
-    let n = list.len(b.entries)
+    let n = list.len(b.vals)
     for i in 0u64 .. n {
-        obj_set(mut out, clone(b.entries[i].key), val_clone(b.entries[i].val))
+        obj_set(mut out, clone(b.shape.keys[i]), val_clone(b.vals[i]))
     }
 }
 
@@ -553,33 +574,29 @@ fn obj_merge_recursive_depth(a: ObjData, b: ObjData, depth: u64) -> Result[ObjDa
     if depth > MAX_VALUE_DEPTH {
         return Error("Object merge too deep")
     }
-    let na = list.len(a.entries)
-    let nb = list.len(b.entries)
+    let na = list.len(a.vals)
+    let nb = list.len(b.vals)
     let mut out = obj_with_capacity(na + nb)
     for i in 0u64 .. na {
-        let k = a.entries[i].key
+        let k = a.shape.keys[i]
         match obj_find(b, k) {
             Some(bpos) => {
-                let merged = match view a.entries[i].val {
-                    Obj(oa) => match view b.entries[bpos].val {
+                let merged = match view a.vals[i] {
+                    Obj(oa) => match view b.vals[bpos] {
                         Obj(ob) => object(obj_merge_recursive_depth(oa, ob, depth + 1)?),
-                        Null
-                            | Bool(..)
-                            | Num(..)
-                            | Str(..)
-                            | Arr(..) => val_clone(b.entries[bpos].val),
+                        Null | Bool(..) | Num(..) | Str(..) | Arr(..) => val_clone(b.vals[bpos]),
                     },
-                    Null | Bool(..) | Num(..) | Str(..) | Arr(..) => val_clone(b.entries[bpos].val),
+                    Null | Bool(..) | Num(..) | Str(..) | Arr(..) => val_clone(b.vals[bpos]),
                 }
                 obj_set(mut out, clone(k), take merged)
             },
-            None => obj_set(mut out, clone(k), val_clone(a.entries[i].val)),
+            None => obj_set(mut out, clone(k), val_clone(a.vals[i])),
         }
     }
     for j in 0u64 .. nb {
-        let k = b.entries[j].key
+        let k = b.shape.keys[j]
         if !obj_has(a, k) {
-            obj_set(mut out, clone(k), val_clone(b.entries[j].val))
+            obj_set(mut out, clone(k), val_clone(b.vals[j]))
         }
     }
     Ok(take out)

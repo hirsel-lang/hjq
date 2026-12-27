@@ -80,6 +80,35 @@ fn p_bump(mut p: Parser) -> Token {
     take t
 }
 
+fn literal_shapes(exprs: List[Expr]) -> List[Option[Rc[Shape]]] {
+    let mut shapes: List[Option[Rc[Shape]]] = list.with_capacity(list.len(exprs))
+    for i in 0u64 .. list.len(exprs) {
+        list.push(
+            mut shapes,
+            if let EObj(pairs) = view exprs[i] {
+                literal_shape(pairs)
+            } else {
+                None
+            },
+        )
+    }
+    take shapes
+}
+
+fn literal_shape(pairs: List[ObjPair]) -> Option[Rc[Shape]] {
+    let mut shape = shape_empty()
+    for i in 0u64 .. list.len(pairs) {
+        let KeyLit(name) = view pairs[i].key else {
+            return None
+        }
+        if let Some(_) = shape_find(shape, name) {
+            return None
+        }
+        shape_add(mut shape, clone(name))
+    }
+    Some(rc.new(take shape))
+}
+
 fn single_results(exprs: List[Expr]) -> List[bool] {
     let mut single: List[bool] = list.with_capacity(list.len(exprs))
     for i in 0u64 .. list.len(exprs) {
@@ -2514,7 +2543,14 @@ pub fn parse_filter_with_vars(
     }
     let Parser(exprs: take exprs, patterns: take patterns, ..) = take p
     let single = single_results(exprs)
-    let prog = Program(exprs: take exprs, single: take single, patterns: take patterns, root: root)
+    let literals = literal_shapes(exprs)
+    let prog = Program(
+        exprs: take exprs,
+        single: take single,
+        literals: take literals,
+        patterns: take patterns,
+        root: root,
+    )
     let mut scope: List[(String, u64)] = list.new()
     let mut vars: List[String] = list.with_capacity(list.len(external_vars))
     for i in 0u64 .. list.len(external_vars) {

@@ -109,6 +109,8 @@ pub type Expr =
 pub type Program {
     exprs: List[Expr],
     single: List[bool],
+    // The keys of each object literal whose keys are distinct constants.
+    literals: List[Option[Rc[Shape]]],
     patterns: List[Pattern],
     root: u64,
 }

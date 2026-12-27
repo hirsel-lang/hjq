@@ -47,12 +47,16 @@ fn is_delim(b: u8) -> bool noalloc {
 }
 
 fn skip_json_ws(buf: Bytes, start: u64) -> u64 noalloc {
+    if start >= list.len(buf) || buf[start] > b' ' {
+        start
+    } else {
+        skip_json_ws_run(buf, start)
+    }
+}
+
+fn skip_json_ws_run(buf: Bytes, start: u64) -> u64 noalloc {
     let n = list.len(buf)
     let mut i = start
-    if i >= n || !is_ws(buf[i]) {
-        return i
-    }
-    i += 1
     while n - i >= 32 {
         let v: Simd[u8, 32] = list.lanes(buf, i)
         let ws = simd.eq(v, simd.splat(b' '))
@@ -144,6 +148,13 @@ pub fn push_codepoint(mut out: Bytes, cp: u32) {
     }
 }
 
+fn plain_string(text: Bytes) -> String {
+    match string.view_utf8(text) {
+        Some(s) => string.from(s),
+        None => string.lossy_utf8(text),
+    }
+}
+
 pub fn parse_json_string(raw: Bytes, mut at: u64) -> Result[String, String] {
     let n = list.len(raw)
     if at >= n || raw[at] != b'"' {
@@ -158,11 +169,7 @@ pub fn parse_json_string(raw: Bytes, mut at: u64) -> Result[String, String] {
     if raw[at] == b'"' {
         let end = at
         at += 1
-        let slice = list.slice(raw, fast_start, end)
-        match string.view_utf8(slice) {
-            Some(s) => return Ok(string.from(s)),
-            None => return Ok(string.lossy_utf8(slice)),
-        }
+        return Ok(plain_string(list.slice(raw, fast_start, end)))
     }
     let mut out: Bytes = list.with_capacity(at - fast_start + 16)
     list.append(mut out, list.slice(raw, fast_start, at))
@@ -375,6 +382,7 @@ fn parse_json_number(raw: Bytes, mut at: u64) -> Result[Value, String] {
     if at >= n {
         return Error("Invalid numeric literal")
     }
+    let mut acc: u64 = 0
     if raw[at] == b'0' {
         at += 1
         if at < n && raw[at] >= b'0' && raw[at] <= b'9' {
@@ -382,6 +390,7 @@ fn parse_json_number(raw: Bytes, mut at: u64) -> Result[Value, String] {
         }
     } else if raw[at] >= b'1' && raw[at] <= b'9' {
         while at < n && raw[at] >= b'0' && raw[at] <= b'9' {
+            acc = int.wrapping_add(int.wrapping_mul(acc, 10), int.widen(raw[at] - b'0'))
             at += 1
         }
     } else {
@@ -413,12 +422,6 @@ fn parse_json_number(raw: Bytes, mut at: u64) -> Result[Value, String] {
     }
     let end = at
     if is_int && end - start <= 15 {
-        let mut acc: u64 = 0
-        let mut p = digits_start
-        while p < end {
-            acc = acc * 10 + int.widen(raw[p] - b'0')
-            p += 1
-        }
         let v: f64 = float.from_int(acc)
         if neg {
             return Ok(Num(-v, SmallInteger))
@@ -443,25 +446,251 @@ fn parse_json_number(raw: Bytes, mut at: u64) -> Result[Value, String] {
 
 const JSON_MAX_DEPTH: u64 = 10000
 
-type JsonParent = InArray(List[Value]) | InObject(ObjData, String)
+const SHAPE_SLOTS: u64 = 64
 
-fn parse_member_name(raw: Bytes, mut at: u64) -> Result[String, String] {
-    at = skip_json_ws(raw, at)
-    if at >= list.len(raw) || raw[at] != b'"' {
-        return Error("Expected string key in JSON object")
+type ShapeSlot: shareable {
+    shape: Option[Rc[Shape]],
+    misses: u64,
+}
+
+/// What one record leaves for the next. `slots` has the shape last read at each nesting position,
+/// hashed into `SHAPE_SLOTS` places, and one more has the shape of partly read records. Only keys
+/// written without escapes are kept, so a key equals its raw bytes. `parents` is the open
+/// containers, empty between records.
+pub type JsonReader {
+    slots: List[ShapeSlot],
+    parents: List[JsonParent],
+}
+
+pub fn json_reader() -> JsonReader noalloc {
+    JsonReader(slots: list.new(), parents: list.new())
+}
+
+/// Keeps a new shape. A position that has missed four times in a row keeps one in sixteen.
+fn remember_shape(mut slots: List[ShapeSlot], at: u64, shape: Rc[Shape]) {
+    while list.len(slots) <= at {
+        list.push(mut slots, ShapeSlot(shape: None, misses: 0))
     }
-    let key = parse_json_string(raw, mut at)?
+    let misses = slots[at].misses
+    slots[at].misses = misses + 1
+    if misses < 4 || misses % 16 == 0 {
+        slots[at].shape = Some(rc.share(shape))
+    }
+}
+
+/// While `guess` is set, the members read so far have exactly its first `list.len(vals)` keys.
+/// Afterwards `own` holds the keys, `seen` has the `key_bit` of each, and `key` waits for its value.
+type OpenObject {
+    guess: Option[Rc[Shape]],
+    own: Shape,
+    seen: u64,
+    vals: List[Value],
+    key: String,
+    plain: bool,
+    slot: u64,
+}
+
+fn key_bit(key: String) -> u64 noalloc {
+    let b = string.as_bytes(key)
+    let n = list.len(b)
+    let mut h: u64 = n
+    if n >= 8 {
+        let head: u64 = list.word_le(b, 0)
+        let tail: u64 = list.word_le(b, n - 8)
+        h ^= head ^ int.rotate_left(tail, 23)
+    } else {
+        for i in 0u64 .. n {
+            h = (h << 8) ^ int.widen(b[i])
+        }
+    }
+    1u64 << (int.wrapping_mul(h, 0x9E3779B97F4A7C15u64) >> 58)
+}
+
+type OpenArray {
+    items: List[Value],
+    slot: u64,
+}
+
+type JsonParent = InArray(OpenArray) | InObject(OpenObject)
+
+fn child_slot(parents: List[JsonParent]) -> u64 noalloc {
+    let depth = list.len(parents)
+    if depth == 0 {
+        return 0
+    }
+    match view parents[depth - 1] {
+        InArray(a) => (a.slot * 5 + 1) % SHAPE_SLOTS,
+        InObject(o) => (o.slot * 5 + 2 + list.len(o.vals)) % SHAPE_SLOTS,
+    }
+}
+
+fn open_object(slots: List[ShapeSlot], slot: u64) -> OpenObject {
+    let guess = if slot < list.len(slots) {
+        match view slots[slot].shape {
+            Some(s) => Some(rc.share(s)),
+            None => None,
+        }
+    } else {
+        None
+    }
+    OpenObject(
+        guess: take guess,
+        own: shape_empty(),
+        seen: 0,
+        vals: list.new(),
+        key: string.new(),
+        plain: true,
+        slot: slot,
+    )
+}
+
+fn close_object(take open: OpenObject, mut slots: List[ShapeSlot]) -> Value {
+    let OpenObject(
+        guess: take guess,
+        own: take own,
+        vals: take vals,
+        plain: plain,
+        slot: slot,
+        ..,
+    ) = take open
+    let keys = match take guess {
+        Some(take s) => {
+            if list.len(s.keys) == list.len(vals) {
+                slots[slot].misses = 0
+                return object(ObjData(shape: take s, vals: take vals))
+            }
+            shape_prefix(s, list.len(vals))
+        },
+        None => take own,
+    }
+    let shape = rc.new(take keys)
+    if plain {
+        remember_shape(mut slots, slot, shape)
+    }
+    object(ObjData(shape: take shape, vals: exact_size(take vals)))
+}
+
+fn add_member(mut o: OpenObject, take v: Value) {
+    if let None = view o.guess {
+        let key = replace(mut o.key, string.new())
+        let bit = key_bit(key)
+        if o.seen & bit != 0 {
+            if let Some(i) = shape_find(o.own, key) {
+                o.vals[i] = take v
+                return
+            }
+        }
+        o.seen |= bit
+        shape_add(mut o.own, take key)
+    }
+    list.push(mut o.vals, take v)
+}
+
+fn guessed_name(raw: Bytes, at: u64, o: OpenObject) -> Option[u64] noalloc {
+    let Some(s) = view o.guess else {
+        return None
+    }
+    let pos = list.len(o.vals)
+    if pos >= list.len(s.keys) || at >= list.len(raw) || raw[at] != b'"' {
+        return None
+    }
+    let key = string.as_bytes(s.keys[pos])
+    let size = list.len(key)
+    let end = at + 1 + size
+    if end >= list.len(raw) || raw[end] != b'"' {
+        return None
+    }
+    let same = if size >= 8 && size <= 16 {
+        let head: u64 = list.word_le(raw, at + 1)
+        let tail: u64 = list.word_le(raw, end - 8)
+        head == list.word_le(key, 0) && tail == list.word_le(key, size - 8)
+    } else {
+        list.starts_with_at(raw, at + 1, key)
+    }
+    if same {
+        Some(end + 1)
+    } else {
+        None
+    }
+}
+
+fn exact_size(take vals: List[Value]) -> List[Value] {
+    let n = list.len(vals)
+    if list.capacity(vals) <= 2 * n + 8 {
+        return take vals
+    }
+    let mut out: List[Value] = list.with_capacity(n)
+    for take v in take vals {
+        list.push(mut out, take v)
+    }
+    take out
+}
+
+fn reserve_guess(mut o: OpenObject) {
+    if list.is_empty(o.vals) {
+        if let Some(s) = view o.guess {
+            list.reserve(mut o.vals, order.min(list.len(s.keys), 256))
+        }
+    }
+}
+
+fn drop_guess(mut o: OpenObject) {
+    if let Some(take s) = replace(mut o.guess, None) {
+        o.own = shape_prefix(s, list.len(o.vals))
+        for key in o.own.keys {
+            o.seen |= key_bit(key)
+        }
+    }
+}
+
+/// Names the next member with a decoded key.
+fn name_member(mut o: OpenObject, key: String) {
+    let pos = list.len(o.vals)
+    let same = match view o.guess {
+        Some(s) => pos < list.len(s.keys) && s.keys[pos] == key,
+        None => false,
+    }
+    if same {
+        reserve_guess(mut o)
+        return
+    }
+    drop_guess(mut o)
+    if plain_end(string.as_bytes(key), 0, false) != string.byte_len(key) {
+        o.plain = false
+    }
+    o.key = clone(key)
+}
+
+fn read_member_name(raw: Bytes, mut at: u64, mut o: OpenObject) -> Result[(), String] {
+    at = skip_json_ws(raw, at)
+    if let Some(end) = guessed_name(raw, at, o) {
+        at = end
+        reserve_guess(mut o)
+    } else {
+        drop_guess(mut o)
+        if at >= list.len(raw) || raw[at] != b'"' {
+            return Error("Expected string key in JSON object")
+        }
+        let end = plain_end(raw, at + 1, false)
+        if end < list.len(raw) && raw[end] == b'"' {
+            o.key = plain_string(list.slice(raw, at + 1, end))
+            at = end + 1
+        } else {
+            o.key = parse_json_string(raw, mut at)?
+            o.plain = false
+        }
+    }
     at = skip_json_ws(raw, at)
     if at >= list.len(raw) || raw[at] != b':' {
         return Error("Expected ':' after object key")
     }
     at += 1
-    Ok(take key)
+    Ok(())
 }
 
-fn parse_json_value(raw: Bytes, mut at: u64) -> Result[Value, String] {
+fn parse_json_value(raw: Bytes, mut at: u64, mut reader: JsonReader) -> Result[Value, String] {
     let n = list.len(raw)
-    let mut parents: List[JsonParent] = list.new()
+    list.clear(mut reader.parents)
     loop {
         at = skip_json_ws(raw, at)
         if at >= n {
@@ -469,21 +698,23 @@ fn parse_json_value(raw: Bytes, mut at: u64) -> Result[Value, String] {
         }
         let c = raw[at]
         let mut v = if c == b'[' || c == b'{' {
-            if list.len(parents) >= JSON_MAX_DEPTH {
+            if list.len(reader.parents) >= JSON_MAX_DEPTH {
                 return Error("Exceeds depth limit for parsing")
             }
             at = skip_json_ws(raw, at + 1)
             if c == b'[' {
                 if at >= n || raw[at] != b']' {
-                    list.push(mut parents, InArray(list.new()))
+                    let slot = child_slot(reader.parents)
+                    list.push(mut reader.parents, InArray(OpenArray(items: list.new(), slot: slot)))
                     continue
                 }
                 at += 1
                 array(list.new())
             } else {
                 if at >= n || raw[at] != b'}' {
-                    let k = parse_member_name(raw, mut at)?
-                    list.push(mut parents, InObject(obj_empty(), take k))
+                    let mut open = open_object(reader.slots, child_slot(reader.parents))
+                    read_member_name(raw, mut at, mut open)?
+                    list.push(mut reader.parents, InObject(take open))
                     continue
                 }
                 at += 1
@@ -493,44 +724,43 @@ fn parse_json_value(raw: Bytes, mut at: u64) -> Result[Value, String] {
             parse_json_scalar(raw, mut at)?
         }
         loop {
-            let Some(take parent) = list.pop(mut parents) else {
+            let depth = list.len(reader.parents)
+            if depth == 0 {
                 return Ok(take v)
             }
             at = skip_json_ws(raw, at)
-            match take parent {
-                InArray(take xs) => {
-                    let mut items = take xs
-                    list.push(mut items, take v)
+            match reader.parents[depth - 1] {
+                InArray(mut open) => {
+                    list.push(mut open.items, take v)
                     if at >= n {
                         return Error("Unfinished JSON array at EOF")
                     }
                     if raw[at] == b',' {
                         at += 1
-                        list.push(mut parents, InArray(take items))
                         break
                     }
                     if raw[at] != b']' {
                         return Error("Expected ',' or ']' in JSON array")
                     }
-                    v = array(take items)
                 },
-                InObject(take o, take key) => {
-                    let mut obj = take o
-                    obj_set(mut obj, take key, take v)
+                InObject(mut open) => {
+                    add_member(mut open, take v)
                     if at >= n {
                         return Error("Unfinished JSON object at EOF")
                     }
                     if raw[at] == b',' {
                         at += 1
-                        let k = parse_member_name(raw, mut at)?
-                        list.push(mut parents, InObject(take obj, take k))
+                        read_member_name(raw, mut at, mut open)?
                         break
                     }
                     if raw[at] != b'}' {
                         return Error("Expected ',' or '}' in JSON object")
                     }
-                    v = object(take obj)
                 },
+            }
+            v = match option.unwrap(list.pop(mut reader.parents)) {
+                InArray(OpenArray(items: take items, ..)) => array(take items),
+                InObject(take open) => close_object(take open, mut reader.slots),
             }
             at += 1
         }
@@ -574,8 +804,13 @@ fn parse_json_scalar(raw: Bytes, mut at: u64) -> Result[Value, String] {
 }
 
 pub fn parse_json_one(raw: Bytes) -> Result[Value, String] {
+    let mut reader = json_reader()
+    parse_json_record(raw, mut reader)
+}
+
+pub fn parse_json_record(raw: Bytes, mut reader: JsonReader) -> Result[Value, String] {
     let mut at = 0u64
-    let v = parse_json_value(raw, mut at)?
+    let v = parse_json_value(raw, mut at, mut reader)?
     let n = list.len(raw)
     at = skip_json_ws(raw, at)
     if at != n {
@@ -592,12 +827,13 @@ pub fn parse_json_stream_bytes(raw: Bytes) -> Result[List[Value], String] {
     let n = list.len(raw)
     let mut at = 0u64
     let mut out: List[Value] = list.new()
+    let mut reader = json_reader()
     loop {
         at = skip_json_ws(raw, at)
         if at >= n {
             break
         }
-        let v = parse_json_value(raw, mut at)?
+        let v = parse_json_value(raw, mut at, mut reader)?
         list.push(mut out, take v)
     }
     Ok(take out)
@@ -878,7 +1114,7 @@ fn write_value[T](
                 append(mut out, "<skipped: too deep>")
                 return
             }
-            let n = list.len(o.entries)
+            let n = list.len(o.vals)
             if n == 0 {
                 append(mut out, "{}")
                 return
@@ -902,7 +1138,7 @@ fn write_value[T](
                 } else {
                     i
                 }
-                write_quoted(mut out, o.entries[idx].key, opts.ascii, append, push)
+                write_quoted(mut out, o.shape.keys[idx], opts.ascii, append, push)
                 append(
                     mut out,
                     if opts.compact {
@@ -911,7 +1147,7 @@ fn write_value[T](
                         ": "
                     },
                 )
-                write_value(mut out, o.entries[idx].val, opts, level + 1, append, push)
+                write_value(mut out, o.vals[idx], opts, level + 1, append, push)
             }
             if !opts.compact {
                 push(mut out, b'\n')
@@ -945,7 +1181,7 @@ pub fn format_value(v: Value, opts: FormatOptions) -> String {
             string.byte_len(s) + 2
         },
         Arr(xs) => 16 + list.len(xs) * 8,
-        Obj(o) => 16 + list.len(o.entries) * 16,
+        Obj(o) => 16 + list.len(o.vals) * 16,
         hjq.Null | hjq.Bool(..) | hjq.Num(..) => 24,
     }
     let mut out = string.with_capacity(capacity)

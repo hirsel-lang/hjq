@@ -514,6 +514,43 @@ fn check_frame(b: Bytes, start: u64, eof: bool) {
 }
 
 @test
+fn repeated_object_shapes_keep_members_exact() waits {
+    let plain = "{\"a\":1,\"b\":2,\"c\":3}"
+    let cases: List[
+        (String, String),
+    ] = [
+        ("{\"a\":4,\"b\":5,\"a\":6}", "{\"a\":6,\"b\":5}"),
+        ("{\"a\":1,\"b\":2,\"\\u0061\":7,\"c\":3}", "{\"a\":7,\"b\":2,\"c\":3}"),
+        ("{\"a\":1,\"\\u0062\":2,\"c\":3,\"b\":9}", "{\"a\":1,\"b\":9,\"c\":3}"),
+        ("{\"a\":1,\"b\":2,\"c\":3,\"d\":4,\"b\":0}", "{\"a\":1,\"b\":0,\"c\":3,\"d\":4}"),
+        ("{\"a\":1,\"b\":2}", "{\"a\":1,\"b\":2}"),
+        ("{\"c\":1,\"a\":2}", "{\"c\":1,\"a\":2}"),
+    ]
+    for (odd, want) in cases {
+        let Ok(got) = parse_json_stream("\(plain)\n\(plain)\n\(odd)\n\(odd)\n\(plain)") else {
+            fail("stream with \(odd)")
+        }
+        let wants: List[
+            String,
+        ] = [clone(plain), clone(plain), clone(want), clone(want), clone(plain)]
+        assert(list.len(got) == list.len(wants))
+        for i in 0u64 .. list.len(wants) {
+            if format_compact(got[i]) != wants[i] {
+                fail("record \(i) with \(odd): \(format_compact(got[i])) want \(wants[i])")
+            }
+        }
+    }
+    // An escaped newline in one record does not let the next hold a raw one.
+    if let Ok(_) = parse_json_stream("{\"a\\nb\":1}{\"a\nb\":1}") {
+        fail("raw newline in a repeated key")
+    }
+    expect_eq(
+        "(.[0] | .d = 4), (.[1] | del(.a)), .[2]", "[\(plain),\(plain),\(plain)]",
+        ["{\"a\":1,\"b\":2,\"c\":3,\"d\":4}", "{\"b\":2,\"c\":3}", plain],
+    )
+}
+
+@test
 fn json_stream_frame_prefixes() {
     let cases: List[
         String,
@@ -845,7 +882,8 @@ fn check_projection(filter: String, data: String, whole: bool) waits {
         fail("unexpected field demand for \(filter)")
     }
     let raw = string.as_bytes(data)
-    match (parse_json_one(raw), parse_for_plan(raw, plan)) {
+    let mut reader = json_reader()
+    match (parse_json_one(raw), parse_for_plan(raw, plan, mut reader)) {
         (Ok(a), Ok(b)) => {
             match (eval(p, a), eval(p, b)) {
                 (Ok(xs), Ok(ys)) => {
@@ -1101,9 +1139,9 @@ fn indexed_deletions_follow_insertion_order() {
         obj_delete(mut obj, deleted)
         obj_delete(mut obj, deleted)
         assert(!obj_has(obj, deleted))
-        assert(list.len(obj.entries) == list.len(keys))
+        assert(list.len(obj.vals) == list.len(keys))
         for j in 0u64 .. list.len(keys) {
-            assert(obj.entries[j].key == keys[j])
+            assert(obj.shape.keys[j] == keys[j])
             assert(obj_find(obj, keys[j]) == Some(j))
             let Some(Str(value)) = obj_get(obj, keys[j]) else {
                 fail("missing value")

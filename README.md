@@ -60,7 +60,7 @@ Evaluation functions carry Hirsel’s `waits` effect. The convenience functions 
 
 ## Architecture
 
-- `value.hirsel`: JSON `Value` representation with order-preserving objects (lazy `Map` index above 24 entries), `jq` equality/ordering/containment, and arithmetic/merge semantics.
+- `value.hirsel`: JSON `Value` representation with order-preserving objects (values beside a key list shared between objects of the same shape, with a `Map` index above 24 keys), `jq` equality/ordering/containment, and arithmetic/merge semantics.
 - `json_io.hirsel`: Streaming byte-level JSON framer (`find_next_json_value`), RFC 8259 parser with UTF-16 surrogate pairs and `jq` `NaN`/`Infinity` extensions, and compact/pretty/sorted/ASCII encoder.
 - `lexer.hirsel`, `ast.hirsel`, `parser.hirsel`: Arena-indexed lexer and recursive-descent parser with nested `"\(...)"` interpolation, flat sequential `def` lists, destructuring `?//`, and compile-time call validation.
 - `eval.hirsel`, `paths.hirsel`: Streaming callback evaluator with lexical scope frames, `label`/`break`, `try`/`catch`, `reduce`/`foreach`, `path`/`getpath`/`setpath`/`delpaths`, and full update/assignment operators (`=`, `|=`, `+=`, `-=`, `*=`, `/=`, `%=`, `//=`).

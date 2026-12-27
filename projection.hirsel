@@ -154,8 +154,10 @@ fn read_members(
     keys: List[String],
     s: String,
     mut cur: std.json.Cursor,
+    slot: u64,
+    mut slots: List[ShapeSlot],
 ) -> Result[Value, std.json.Error] {
-    let mut obj = obj_with_capacity(list.len(keys))
+    let mut obj = open_object(slots, slot)
     std.json.visit_selected(
         s,
         mut cur,
@@ -167,23 +169,28 @@ fn read_members(
         ) -> Result[std.json.VisitControl, std.json.Error] {
             let span = std.json.read_raw_span(text, mut c)?
             let v = span_value(text, span)?
-            obj_set(mut obj, clone(key), take v)
+            name_member(mut obj, key)
+            add_member(mut obj, take v)
             Ok(std.json.Continue)
         },
     )?
-    Ok(object(take obj))
+    Ok(close_object(take obj, mut slots))
 }
 
-fn parse_for_plan(raw: Bytes, plan: InputPlan) -> Result[Value, String] {
+fn parse_for_plan(raw: Bytes, plan: InputPlan, mut reader: JsonReader) -> Result[Value, String] {
     if let Whole = plan {
-        return parse_json_one(raw)
+        return parse_json_record(raw, mut reader)
     }
     if let Some(text) = string.view_utf8(raw) {
         let projected = std.json.decode(
             text,
             scoped fn(s: String, mut c: std.json.Cursor) -> Result[Value, std.json.Error] {
                 match plan {
-                    Members(keys) | KeepIf(_, keys) => read_members(keys, s, mut c),
+                    Members(keys)
+                        | KeepIf(
+                            _,
+                            keys,
+                        ) => read_members(keys, s, mut c, SHAPE_SLOTS, mut reader.slots),
                     EachMembers(keys) => {
                         let mut rows: List[Value] = list.new()
                         std.json.list_of(
@@ -194,7 +201,7 @@ fn parse_for_plan(raw: Bytes, plan: InputPlan) -> Result[Value, String] {
                                 src: String,
                                 mut row: std.json.Cursor,
                             ) -> Result[Value, std.json.Error] {
-                                read_members(keys, src, mut row)
+                                read_members(keys, src, mut row, SHAPE_SLOTS, mut reader.slots)
                             },
                         )?
                         Ok(array(take rows))
@@ -207,7 +214,7 @@ fn parse_for_plan(raw: Bytes, plan: InputPlan) -> Result[Value, String] {
             return Ok(take v)
         }
     }
-    parse_json_one(raw)
+    parse_json_record(raw, mut reader)
 }
 
 pub fn eval_record(
@@ -226,7 +233,7 @@ pub fn eval_record(
             return Ok(FlowNext)
         }
         let raw = list.slice(st.cursor.buf, st.cursor.record_start, st.cursor.pos)
-        let full = parse_json_one(raw) ?=> |msg| runtime_err(msg)
+        let full = parse_json_record(raw, mut st.cursor.reader) ?=> |msg| runtime_err(msg)
         return emit(mut st, take full)
     }
     eval_expr_owned(prog, prog.root, take val, env, mut st, emit)

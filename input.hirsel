@@ -52,6 +52,7 @@ pub type InputCursor {
     pos: u64,
     record_start: u64,
     lines: u64,
+    reader: JsonReader,
 }
 
 fn empty_input() -> InputCursor {
@@ -68,6 +69,7 @@ fn empty_input() -> InputCursor {
         pos: 0,
         record_start: 0,
         lines: 0,
+        reader: json_reader(),
     )
 }
 
@@ -186,7 +188,10 @@ fn reserve_array(mut c: InputCursor, n: u64) -> bool waits {
     }
 }
 
-fn buffered_line[T](mut c: InputCursor, parse: scoped fn(Bytes) -> Result[T, String]) -> Option[T] {
+fn buffered_line[T](
+    mut c: InputCursor,
+    parse: scoped fn(Bytes, mut JsonReader) -> Result[T, String],
+) -> Option[T] {
     let n = list.len(c.buf)
     let mut start = c.pos
     if start < n && c.buf[start] == b'\n' {
@@ -206,7 +211,7 @@ fn buffered_line[T](mut c: InputCursor, parse: scoped fn(Bytes) -> Result[T, Str
             n
         },
     }
-    let Ok(take v) = parse(list.slice(c.buf, start, end)) else {
+    let Ok(take v) = parse(list.slice(c.buf, start, end), mut c.reader) else {
         return None
     }
     c.lines += start - c.pos
@@ -224,11 +229,11 @@ pub fn command_output(
     if let Some(mut proj) = fast {
         return read_record(
             mut c,
-            scoped fn(raw: Bytes) -> Result[CommandResult, String] {
+            scoped fn(raw: Bytes, mut reader: JsonReader) -> Result[CommandResult, String] {
                 if let Some(take result) = project_json(raw, mut proj, mut out) {
                     return Ok(take result)
                 }
-                Ok(ToEvaluate(parse_json_one(raw)?))
+                Ok(ToEvaluate(parse_json_record(raw, mut reader)?))
             },
             scoped fn(take v: Value) -> CommandResult {
                 ToEvaluate(take v)
@@ -244,8 +249,8 @@ pub fn command_output(
 fn next_record(mut c: InputCursor, plan: InputPlan) -> Result[Option[Value], EvalError] waits {
     read_record(
         mut c,
-        scoped fn(raw: Bytes) -> Result[Value, String] {
-            parse_for_plan(raw, plan)
+        scoped fn(raw: Bytes, mut reader: JsonReader) -> Result[Value, String] {
+            parse_for_plan(raw, plan, mut reader)
         },
         scoped fn(take v: Value) -> Value {
             take v
@@ -255,7 +260,7 @@ fn next_record(mut c: InputCursor, plan: InputPlan) -> Result[Option[Value], Eva
 
 fn read_record[T](
     mut c: InputCursor,
-    parse: scoped fn(Bytes) -> Result[T, String],
+    parse: scoped fn(Bytes, mut JsonReader) -> Result[T, String],
     raw_value: scoped fn(take v: Value) -> T,
 ) -> Result[Option[T], EvalError] waits {
     let mut frame = std.json.frame_cursor()
@@ -287,7 +292,7 @@ fn read_record[T](
             match resume_json_frame(c.buf, c.pos, c.eof, mut frame) {
                 FrameValue(start, end) => {
                     c.record_start = start
-                    let result = parse(list.slice(c.buf, start, end))
+                    let result = parse(list.slice(c.buf, start, end), mut c.reader)
                     c.lines += list.count_byte(c.buf, c.pos, end, b'\n')
                     c.pos = if end > start {
                         end
