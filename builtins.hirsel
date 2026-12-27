@@ -454,6 +454,34 @@ fn sort_keyed_indices(keys: SortKeys) -> Result[List[u64], EvalError] waits {
     for i in 0u64 .. n {
         list.push(mut idxs, i)
     }
+    if list.len(keys.values) == n {
+        let mut single = true
+        for i in 1u64 .. n {
+            if keys.offsets[i] != i {
+                single = false
+                break
+            }
+        }
+        if single {
+            let mut cmp_too_deep = false
+            list.sort_stable(
+                mut idxs,
+                scoped fn(ai: u64, bi: u64) -> Order {
+                    match val_cmp_depth(keys.values[ai], keys.values[bi], 1) {
+                        Ok(c) => c,
+                        Error(_) => {
+                            cmp_too_deep = true
+                            Equal
+                        },
+                    }
+                },
+            )
+            if cmp_too_deep {
+                return Error(runtime_err("Comparison too deep"))
+            }
+            return Ok(take idxs)
+        }
+    }
     let mut cmp_too_deep = false
     list.sort_stable(
         mut idxs,
