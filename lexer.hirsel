@@ -178,7 +178,7 @@ fn lex_string_chunk(mut l: Lexer, is_cont: bool) -> Result[Token, CompileError] 
                 if cp1 >= 0xD800 && cp1 <= 0xDBFF {
                     let is_pair = match (lex_peek(l), lex_peek_at(l, 1)) {
                         (Some(b'\\'), Some(b'u')) => true,
-                        _ => false,
+                        (None | Some(..), None | Some(..)) => false,
                     }
                     if is_pair {
                         let _ = lex_bump(mut l)
@@ -274,7 +274,9 @@ fn lex_number(mut l: Lexer) -> Result[Token, CompileError] {
     let val = match float.parse64(s) {
         Ok(v) => v,
         Error(OutOfRange) => f64_inf(),
-        Error(_) => return Error(compile_err("Invalid numeric literal", start_line, start_col)),
+        Error(
+            Empty | Invalid(..),
+        ) => return Error(compile_err("Invalid numeric literal", start_line, start_col)),
     }
     Ok(Token(kind: TkNum(val, decimal_text(s)), line: start_line, col: start_col))
 }
@@ -446,7 +448,7 @@ pub fn tokenize(src: String) -> Result[List[Token], CompileError] {
                     let _ = lex_bump(mut l)
                     list.push(mut toks, Token(kind: TkSlashAssign, line: line, col: col))
                 },
-                _ => list.push(mut toks, Token(kind: TkSlash, line: line, col: col)),
+                None | Some(..) => list.push(mut toks, Token(kind: TkSlash, line: line, col: col)),
             }
         } else if c == b'+' {
             let _ = lex_bump(mut l)

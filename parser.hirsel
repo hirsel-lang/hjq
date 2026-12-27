@@ -93,7 +93,27 @@ fn single_results(exprs: List[Expr]) -> List[bool] {
                 | ELoc(_) => true,
             ENeg(a) | EField(a, _, _) => single[a],
             EBin(op, a, b) => op != OpAlt && single[a] && single[b],
-            _ => false,
+            hjq.ERecurse
+                | hjq.EInterp(..)
+                | hjq.EFormat(..)
+                | hjq.EPipe(..)
+                | hjq.EComma(..)
+                | hjq.EBind(..)
+                | hjq.EAssign(..)
+                | hjq.EIndex(..)
+                | hjq.ESlice(..)
+                | hjq.EIter(..)
+                | hjq.EOpt(..)
+                | hjq.EArr(..)
+                | hjq.EObj(..)
+                | hjq.EIf(..)
+                | hjq.ETry(..)
+                | hjq.EReduce(..)
+                | hjq.EForeach(..)
+                | hjq.ELabel(..)
+                | hjq.EBreak(..)
+                | hjq.EDefs(..)
+                | hjq.ECall(..) => false,
         }
         list.push(mut single, one)
     }
@@ -118,7 +138,49 @@ fn p_is_kw(p: Parser, kw: String) -> bool {
     }
     match view p.toks[p.at].kind {
         TkIdent(s) => s == kw,
-        _ => false,
+        hjq.TkEof
+            | hjq.TkDot
+            | hjq.TkDotDot
+            | hjq.TkPipe
+            | hjq.TkComma
+            | hjq.TkSemi
+            | hjq.TkColon
+            | hjq.TkQuest
+            | hjq.TkAlt
+            | hjq.TkAltDestruct
+            | hjq.TkLParen
+            | hjq.TkRParen
+            | hjq.TkLBrack
+            | hjq.TkRBrack
+            | hjq.TkLBrace
+            | hjq.TkRBrace
+            | hjq.TkPlus
+            | hjq.TkMinus
+            | hjq.TkStar
+            | hjq.TkSlash
+            | hjq.TkPercent
+            | hjq.TkEq
+            | hjq.TkNe
+            | hjq.TkLt
+            | hjq.TkLe
+            | hjq.TkGt
+            | hjq.TkGe
+            | hjq.TkAssign
+            | hjq.TkUpdate
+            | hjq.TkPlusAssign
+            | hjq.TkMinusAssign
+            | hjq.TkStarAssign
+            | hjq.TkSlashAssign
+            | hjq.TkPercentAssign
+            | hjq.TkAltAssign
+            | hjq.TkNum(..)
+            | hjq.TkStr(..)
+            | hjq.TkStrStart(..)
+            | hjq.TkStrMid(..)
+            | hjq.TkStrEnd(..)
+            | hjq.TkFormat(..)
+            | hjq.TkVar(..)
+            | hjq.TkField(..) => false,
     }
 }
 
@@ -213,7 +275,48 @@ fn parse_interp(mut p: Parser, fmt: Option[FmtKind]) -> Result[u64, CompileError
                 }
                 break
             },
-            _ => {
+            hjq.TkEof
+                | hjq.TkDot
+                | hjq.TkDotDot
+                | hjq.TkPipe
+                | hjq.TkComma
+                | hjq.TkSemi
+                | hjq.TkColon
+                | hjq.TkQuest
+                | hjq.TkAlt
+                | hjq.TkAltDestruct
+                | hjq.TkLParen
+                | hjq.TkRParen
+                | hjq.TkLBrack
+                | hjq.TkRBrack
+                | hjq.TkLBrace
+                | hjq.TkRBrace
+                | hjq.TkPlus
+                | hjq.TkMinus
+                | hjq.TkStar
+                | hjq.TkSlash
+                | hjq.TkPercent
+                | hjq.TkEq
+                | hjq.TkNe
+                | hjq.TkLt
+                | hjq.TkLe
+                | hjq.TkGt
+                | hjq.TkGe
+                | hjq.TkAssign
+                | hjq.TkUpdate
+                | hjq.TkPlusAssign
+                | hjq.TkMinusAssign
+                | hjq.TkStarAssign
+                | hjq.TkSlashAssign
+                | hjq.TkPercentAssign
+                | hjq.TkAltAssign
+                | hjq.TkNum(..)
+                | hjq.TkStr(..)
+                | hjq.TkStrStart(..)
+                | hjq.TkFormat(..)
+                | hjq.TkVar(..)
+                | hjq.TkField(..)
+                | hjq.TkIdent(..) => {
                 return Error(compile_err(
                     "Expected closing ')' in string interpolation",
                     tok.line,
@@ -276,7 +379,48 @@ fn parse_pattern_single(mut p: Parser) -> Result[u64, CompileError] {
                         let _ = p_bump(mut p)
                         break
                     },
-                    _ => {
+                    hjq.TkEof
+                        | hjq.TkDot
+                        | hjq.TkDotDot
+                        | hjq.TkPipe
+                        | hjq.TkSemi
+                        | hjq.TkColon
+                        | hjq.TkQuest
+                        | hjq.TkAlt
+                        | hjq.TkAltDestruct
+                        | hjq.TkLParen
+                        | hjq.TkRParen
+                        | hjq.TkLBrack
+                        | hjq.TkLBrace
+                        | hjq.TkRBrace
+                        | hjq.TkPlus
+                        | hjq.TkMinus
+                        | hjq.TkStar
+                        | hjq.TkSlash
+                        | hjq.TkPercent
+                        | hjq.TkEq
+                        | hjq.TkNe
+                        | hjq.TkLt
+                        | hjq.TkLe
+                        | hjq.TkGt
+                        | hjq.TkGe
+                        | hjq.TkAssign
+                        | hjq.TkUpdate
+                        | hjq.TkPlusAssign
+                        | hjq.TkMinusAssign
+                        | hjq.TkStarAssign
+                        | hjq.TkSlashAssign
+                        | hjq.TkPercentAssign
+                        | hjq.TkAltAssign
+                        | hjq.TkNum(..)
+                        | hjq.TkStr(..)
+                        | hjq.TkStrStart(..)
+                        | hjq.TkStrMid(..)
+                        | hjq.TkStrEnd(..)
+                        | hjq.TkFormat(..)
+                        | hjq.TkVar(..)
+                        | hjq.TkField(..)
+                        | hjq.TkIdent(..) => {
                         return Error(compile_err(
                             "Expected ',' or ']' in array destructuring pattern",
                             next.line,
@@ -353,7 +497,32 @@ fn parse_pattern_single(mut p: Parser) -> Result[u64, CompileError] {
                                     ktok.col,
                                 ))
                             },
-                            _ => {},
+                            hjq.EIdentity
+                                | hjq.ERecurse
+                                | hjq.ELitStr(..)
+                                | hjq.EInterp(..)
+                                | hjq.EFormat(..)
+                                | hjq.EVar(..)
+                                | hjq.ELoc(..)
+                                | hjq.EPipe(..)
+                                | hjq.EComma(..)
+                                | hjq.EBind(..)
+                                | hjq.EBin(..)
+                                | hjq.ENeg(..)
+                                | hjq.EAssign(..)
+                                | hjq.EField(..)
+                                | hjq.EIndex(..)
+                                | hjq.ESlice(..)
+                                | hjq.EIter(..)
+                                | hjq.EOpt(..)
+                                | hjq.EIf(..)
+                                | hjq.ETry(..)
+                                | hjq.EReduce(..)
+                                | hjq.EForeach(..)
+                                | hjq.ELabel(..)
+                                | hjq.EBreak(..)
+                                | hjq.EDefs(..)
+                                | hjq.ECall(..) => {},
                         }
                         let rp = p_cur(p)
                         let TkRParen = rp.kind else {
@@ -368,7 +537,46 @@ fn parse_pattern_single(mut p: Parser) -> Result[u64, CompileError] {
                         let sub = parse_pattern_single(mut p)?
                         list.push(mut entries, PatObjEntry(key: KeyExpr(ke), pat: sub))
                     },
-                    _ => {
+                    hjq.TkEof
+                        | hjq.TkDot
+                        | hjq.TkDotDot
+                        | hjq.TkPipe
+                        | hjq.TkComma
+                        | hjq.TkSemi
+                        | hjq.TkColon
+                        | hjq.TkQuest
+                        | hjq.TkAlt
+                        | hjq.TkAltDestruct
+                        | hjq.TkRParen
+                        | hjq.TkLBrack
+                        | hjq.TkRBrack
+                        | hjq.TkLBrace
+                        | hjq.TkRBrace
+                        | hjq.TkPlus
+                        | hjq.TkMinus
+                        | hjq.TkStar
+                        | hjq.TkSlash
+                        | hjq.TkPercent
+                        | hjq.TkEq
+                        | hjq.TkNe
+                        | hjq.TkLt
+                        | hjq.TkLe
+                        | hjq.TkGt
+                        | hjq.TkGe
+                        | hjq.TkAssign
+                        | hjq.TkUpdate
+                        | hjq.TkPlusAssign
+                        | hjq.TkMinusAssign
+                        | hjq.TkStarAssign
+                        | hjq.TkSlashAssign
+                        | hjq.TkPercentAssign
+                        | hjq.TkAltAssign
+                        | hjq.TkNum(..)
+                        | hjq.TkStrStart(..)
+                        | hjq.TkStrMid(..)
+                        | hjq.TkStrEnd(..)
+                        | hjq.TkFormat(..)
+                        | hjq.TkField(..) => {
                         return Error(compile_err(
                             "Invalid key in object destructuring pattern",
                             ktok.line,
@@ -385,7 +593,48 @@ fn parse_pattern_single(mut p: Parser) -> Result[u64, CompileError] {
                         let _ = p_bump(mut p)
                         break
                     },
-                    _ => {
+                    hjq.TkEof
+                        | hjq.TkDot
+                        | hjq.TkDotDot
+                        | hjq.TkPipe
+                        | hjq.TkSemi
+                        | hjq.TkColon
+                        | hjq.TkQuest
+                        | hjq.TkAlt
+                        | hjq.TkAltDestruct
+                        | hjq.TkLParen
+                        | hjq.TkRParen
+                        | hjq.TkLBrack
+                        | hjq.TkRBrack
+                        | hjq.TkLBrace
+                        | hjq.TkPlus
+                        | hjq.TkMinus
+                        | hjq.TkStar
+                        | hjq.TkSlash
+                        | hjq.TkPercent
+                        | hjq.TkEq
+                        | hjq.TkNe
+                        | hjq.TkLt
+                        | hjq.TkLe
+                        | hjq.TkGt
+                        | hjq.TkGe
+                        | hjq.TkAssign
+                        | hjq.TkUpdate
+                        | hjq.TkPlusAssign
+                        | hjq.TkMinusAssign
+                        | hjq.TkStarAssign
+                        | hjq.TkSlashAssign
+                        | hjq.TkPercentAssign
+                        | hjq.TkAltAssign
+                        | hjq.TkNum(..)
+                        | hjq.TkStr(..)
+                        | hjq.TkStrStart(..)
+                        | hjq.TkStrMid(..)
+                        | hjq.TkStrEnd(..)
+                        | hjq.TkFormat(..)
+                        | hjq.TkVar(..)
+                        | hjq.TkField(..)
+                        | hjq.TkIdent(..) => {
                         return Error(compile_err(
                             "Expected ',' or '}' in object destructuring pattern",
                             next.line,
@@ -396,7 +645,53 @@ fn parse_pattern_single(mut p: Parser) -> Result[u64, CompileError] {
             }
             Ok(p_add_pat(mut p, PatObj(take entries)))
         },
-        _ => Error(compile_err("Expected variable or destructuring pattern", tok.line, tok.col)),
+        hjq.TkEof
+            | hjq.TkDot
+            | hjq.TkDotDot
+            | hjq.TkPipe
+            | hjq.TkComma
+            | hjq.TkSemi
+            | hjq.TkColon
+            | hjq.TkQuest
+            | hjq.TkAlt
+            | hjq.TkAltDestruct
+            | hjq.TkLParen
+            | hjq.TkRParen
+            | hjq.TkRBrack
+            | hjq.TkRBrace
+            | hjq.TkPlus
+            | hjq.TkMinus
+            | hjq.TkStar
+            | hjq.TkSlash
+            | hjq.TkPercent
+            | hjq.TkEq
+            | hjq.TkNe
+            | hjq.TkLt
+            | hjq.TkLe
+            | hjq.TkGt
+            | hjq.TkGe
+            | hjq.TkAssign
+            | hjq.TkUpdate
+            | hjq.TkPlusAssign
+            | hjq.TkMinusAssign
+            | hjq.TkStarAssign
+            | hjq.TkSlashAssign
+            | hjq.TkPercentAssign
+            | hjq.TkAltAssign
+            | hjq.TkNum(..)
+            | hjq.TkStr(..)
+            | hjq.TkStrStart(..)
+            | hjq.TkStrMid(..)
+            | hjq.TkStrEnd(..)
+            | hjq.TkFormat(..)
+            | hjq.TkField(..)
+            | hjq.TkIdent(
+                ..,
+            ) => Error(compile_err(
+            "Expected variable or destructuring pattern",
+            tok.line,
+            tok.col,
+        )),
     }
 }
 
@@ -421,7 +716,48 @@ fn parse_func_def(mut p: Parser) -> Result[FuncDef, CompileError] {
                     TkIdent(pname) => {
                         list.push(mut params, FuncParam(name: clone(pname), is_value: false))
                     },
-                    _ => {
+                    hjq.TkEof
+                        | hjq.TkDot
+                        | hjq.TkDotDot
+                        | hjq.TkPipe
+                        | hjq.TkComma
+                        | hjq.TkSemi
+                        | hjq.TkColon
+                        | hjq.TkQuest
+                        | hjq.TkAlt
+                        | hjq.TkAltDestruct
+                        | hjq.TkLParen
+                        | hjq.TkRParen
+                        | hjq.TkLBrack
+                        | hjq.TkRBrack
+                        | hjq.TkLBrace
+                        | hjq.TkRBrace
+                        | hjq.TkPlus
+                        | hjq.TkMinus
+                        | hjq.TkStar
+                        | hjq.TkSlash
+                        | hjq.TkPercent
+                        | hjq.TkEq
+                        | hjq.TkNe
+                        | hjq.TkLt
+                        | hjq.TkLe
+                        | hjq.TkGt
+                        | hjq.TkGe
+                        | hjq.TkAssign
+                        | hjq.TkUpdate
+                        | hjq.TkPlusAssign
+                        | hjq.TkMinusAssign
+                        | hjq.TkStarAssign
+                        | hjq.TkSlashAssign
+                        | hjq.TkPercentAssign
+                        | hjq.TkAltAssign
+                        | hjq.TkNum(..)
+                        | hjq.TkStr(..)
+                        | hjq.TkStrStart(..)
+                        | hjq.TkStrMid(..)
+                        | hjq.TkStrEnd(..)
+                        | hjq.TkFormat(..)
+                        | hjq.TkField(..) => {
                         return Error(compile_err(
                             "Expected parameter name in function definition",
                             ptok.line,
@@ -438,7 +774,48 @@ fn parse_func_def(mut p: Parser) -> Result[FuncDef, CompileError] {
                         let _ = p_bump(mut p)
                         break
                     },
-                    _ => {
+                    hjq.TkEof
+                        | hjq.TkDot
+                        | hjq.TkDotDot
+                        | hjq.TkPipe
+                        | hjq.TkComma
+                        | hjq.TkColon
+                        | hjq.TkQuest
+                        | hjq.TkAlt
+                        | hjq.TkAltDestruct
+                        | hjq.TkLParen
+                        | hjq.TkLBrack
+                        | hjq.TkRBrack
+                        | hjq.TkLBrace
+                        | hjq.TkRBrace
+                        | hjq.TkPlus
+                        | hjq.TkMinus
+                        | hjq.TkStar
+                        | hjq.TkSlash
+                        | hjq.TkPercent
+                        | hjq.TkEq
+                        | hjq.TkNe
+                        | hjq.TkLt
+                        | hjq.TkLe
+                        | hjq.TkGt
+                        | hjq.TkGe
+                        | hjq.TkAssign
+                        | hjq.TkUpdate
+                        | hjq.TkPlusAssign
+                        | hjq.TkMinusAssign
+                        | hjq.TkStarAssign
+                        | hjq.TkSlashAssign
+                        | hjq.TkPercentAssign
+                        | hjq.TkAltAssign
+                        | hjq.TkNum(..)
+                        | hjq.TkStr(..)
+                        | hjq.TkStrStart(..)
+                        | hjq.TkStrMid(..)
+                        | hjq.TkStrEnd(..)
+                        | hjq.TkFormat(..)
+                        | hjq.TkVar(..)
+                        | hjq.TkField(..)
+                        | hjq.TkIdent(..) => {
                         return Error(compile_err(
                             "Expected ';' or ')' in parameter list",
                             sep.line,
@@ -535,7 +912,48 @@ fn parse_alt(mut p: Parser) -> Result[u64, CompileError] {
             let rhs = parse_alt(mut p)?
             Ok(p_add(mut p, EBin(OpAlt, opt_lhs, rhs)))
         },
-        _ => Ok(lhs),
+        hjq.TkEof
+            | hjq.TkDot
+            | hjq.TkDotDot
+            | hjq.TkPipe
+            | hjq.TkComma
+            | hjq.TkSemi
+            | hjq.TkColon
+            | hjq.TkQuest
+            | hjq.TkLParen
+            | hjq.TkRParen
+            | hjq.TkLBrack
+            | hjq.TkRBrack
+            | hjq.TkLBrace
+            | hjq.TkRBrace
+            | hjq.TkPlus
+            | hjq.TkMinus
+            | hjq.TkStar
+            | hjq.TkSlash
+            | hjq.TkPercent
+            | hjq.TkEq
+            | hjq.TkNe
+            | hjq.TkLt
+            | hjq.TkLe
+            | hjq.TkGt
+            | hjq.TkGe
+            | hjq.TkAssign
+            | hjq.TkUpdate
+            | hjq.TkPlusAssign
+            | hjq.TkMinusAssign
+            | hjq.TkStarAssign
+            | hjq.TkSlashAssign
+            | hjq.TkPercentAssign
+            | hjq.TkAltAssign
+            | hjq.TkNum(..)
+            | hjq.TkStr(..)
+            | hjq.TkStrStart(..)
+            | hjq.TkStrMid(..)
+            | hjq.TkStrEnd(..)
+            | hjq.TkFormat(..)
+            | hjq.TkVar(..)
+            | hjq.TkField(..)
+            | hjq.TkIdent(..) => Ok(lhs),
     }
 }
 
@@ -550,7 +968,42 @@ fn parse_assign(mut p: Parser) -> Result[u64, CompileError] {
         TkSlashAssign => Some(AssignDiv),
         TkPercentAssign => Some(AssignMod),
         TkAltAssign => Some(AssignAlt),
-        _ => None,
+        hjq.TkEof
+            | hjq.TkDot
+            | hjq.TkDotDot
+            | hjq.TkPipe
+            | hjq.TkComma
+            | hjq.TkSemi
+            | hjq.TkColon
+            | hjq.TkQuest
+            | hjq.TkAlt
+            | hjq.TkAltDestruct
+            | hjq.TkLParen
+            | hjq.TkRParen
+            | hjq.TkLBrack
+            | hjq.TkRBrack
+            | hjq.TkLBrace
+            | hjq.TkRBrace
+            | hjq.TkPlus
+            | hjq.TkMinus
+            | hjq.TkStar
+            | hjq.TkSlash
+            | hjq.TkPercent
+            | hjq.TkEq
+            | hjq.TkNe
+            | hjq.TkLt
+            | hjq.TkLe
+            | hjq.TkGt
+            | hjq.TkGe
+            | hjq.TkNum(..)
+            | hjq.TkStr(..)
+            | hjq.TkStrStart(..)
+            | hjq.TkStrMid(..)
+            | hjq.TkStrEnd(..)
+            | hjq.TkFormat(..)
+            | hjq.TkVar(..)
+            | hjq.TkField(..)
+            | hjq.TkIdent(..) => None,
     }
     match op {
         Some(aop) => {
@@ -590,7 +1043,44 @@ fn parse_cmp(mut p: Parser) -> Result[u64, CompileError] {
             TkLe => Some(OpLe),
             TkGt => Some(OpGt),
             TkGe => Some(OpGe),
-            _ => None,
+            hjq.TkEof
+                | hjq.TkDot
+                | hjq.TkDotDot
+                | hjq.TkPipe
+                | hjq.TkComma
+                | hjq.TkSemi
+                | hjq.TkColon
+                | hjq.TkQuest
+                | hjq.TkAlt
+                | hjq.TkAltDestruct
+                | hjq.TkLParen
+                | hjq.TkRParen
+                | hjq.TkLBrack
+                | hjq.TkRBrack
+                | hjq.TkLBrace
+                | hjq.TkRBrace
+                | hjq.TkPlus
+                | hjq.TkMinus
+                | hjq.TkStar
+                | hjq.TkSlash
+                | hjq.TkPercent
+                | hjq.TkAssign
+                | hjq.TkUpdate
+                | hjq.TkPlusAssign
+                | hjq.TkMinusAssign
+                | hjq.TkStarAssign
+                | hjq.TkSlashAssign
+                | hjq.TkPercentAssign
+                | hjq.TkAltAssign
+                | hjq.TkNum(..)
+                | hjq.TkStr(..)
+                | hjq.TkStrStart(..)
+                | hjq.TkStrMid(..)
+                | hjq.TkStrEnd(..)
+                | hjq.TkFormat(..)
+                | hjq.TkVar(..)
+                | hjq.TkField(..)
+                | hjq.TkIdent(..) => None,
         }
         match op {
             Some(bop) => {
@@ -610,7 +1100,48 @@ fn parse_add(mut p: Parser) -> Result[u64, CompileError] {
         let op: Option[BinOp] = match p_cur(p).kind {
             TkPlus => Some(OpAdd),
             TkMinus => Some(OpSub),
-            _ => None,
+            hjq.TkEof
+                | hjq.TkDot
+                | hjq.TkDotDot
+                | hjq.TkPipe
+                | hjq.TkComma
+                | hjq.TkSemi
+                | hjq.TkColon
+                | hjq.TkQuest
+                | hjq.TkAlt
+                | hjq.TkAltDestruct
+                | hjq.TkLParen
+                | hjq.TkRParen
+                | hjq.TkLBrack
+                | hjq.TkRBrack
+                | hjq.TkLBrace
+                | hjq.TkRBrace
+                | hjq.TkStar
+                | hjq.TkSlash
+                | hjq.TkPercent
+                | hjq.TkEq
+                | hjq.TkNe
+                | hjq.TkLt
+                | hjq.TkLe
+                | hjq.TkGt
+                | hjq.TkGe
+                | hjq.TkAssign
+                | hjq.TkUpdate
+                | hjq.TkPlusAssign
+                | hjq.TkMinusAssign
+                | hjq.TkStarAssign
+                | hjq.TkSlashAssign
+                | hjq.TkPercentAssign
+                | hjq.TkAltAssign
+                | hjq.TkNum(..)
+                | hjq.TkStr(..)
+                | hjq.TkStrStart(..)
+                | hjq.TkStrMid(..)
+                | hjq.TkStrEnd(..)
+                | hjq.TkFormat(..)
+                | hjq.TkVar(..)
+                | hjq.TkField(..)
+                | hjq.TkIdent(..) => None,
         }
         match op {
             Some(bop) => {
@@ -631,7 +1162,47 @@ fn parse_mul(mut p: Parser) -> Result[u64, CompileError] {
             TkStar => Some(OpMul),
             TkSlash => Some(OpDiv),
             TkPercent => Some(OpMod),
-            _ => None,
+            hjq.TkEof
+                | hjq.TkDot
+                | hjq.TkDotDot
+                | hjq.TkPipe
+                | hjq.TkComma
+                | hjq.TkSemi
+                | hjq.TkColon
+                | hjq.TkQuest
+                | hjq.TkAlt
+                | hjq.TkAltDestruct
+                | hjq.TkLParen
+                | hjq.TkRParen
+                | hjq.TkLBrack
+                | hjq.TkRBrack
+                | hjq.TkLBrace
+                | hjq.TkRBrace
+                | hjq.TkPlus
+                | hjq.TkMinus
+                | hjq.TkEq
+                | hjq.TkNe
+                | hjq.TkLt
+                | hjq.TkLe
+                | hjq.TkGt
+                | hjq.TkGe
+                | hjq.TkAssign
+                | hjq.TkUpdate
+                | hjq.TkPlusAssign
+                | hjq.TkMinusAssign
+                | hjq.TkStarAssign
+                | hjq.TkSlashAssign
+                | hjq.TkPercentAssign
+                | hjq.TkAltAssign
+                | hjq.TkNum(..)
+                | hjq.TkStr(..)
+                | hjq.TkStrStart(..)
+                | hjq.TkStrMid(..)
+                | hjq.TkStrEnd(..)
+                | hjq.TkFormat(..)
+                | hjq.TkVar(..)
+                | hjq.TkField(..)
+                | hjq.TkIdent(..) => None,
         }
         match op {
             Some(bop) => {
@@ -775,7 +1346,47 @@ fn parse_postfix(mut p: Parser) -> Result[u64, CompileError] {
                         let _ = p_bump(mut p)
                         base = parse_bracket_suffix(mut p, base)?
                     },
-                    _ => break,
+                    hjq.TkEof
+                        | hjq.TkDot
+                        | hjq.TkDotDot
+                        | hjq.TkPipe
+                        | hjq.TkComma
+                        | hjq.TkSemi
+                        | hjq.TkColon
+                        | hjq.TkQuest
+                        | hjq.TkAlt
+                        | hjq.TkAltDestruct
+                        | hjq.TkLParen
+                        | hjq.TkRParen
+                        | hjq.TkRBrack
+                        | hjq.TkLBrace
+                        | hjq.TkRBrace
+                        | hjq.TkPlus
+                        | hjq.TkMinus
+                        | hjq.TkStar
+                        | hjq.TkSlash
+                        | hjq.TkPercent
+                        | hjq.TkEq
+                        | hjq.TkNe
+                        | hjq.TkLt
+                        | hjq.TkLe
+                        | hjq.TkGt
+                        | hjq.TkGe
+                        | hjq.TkAssign
+                        | hjq.TkUpdate
+                        | hjq.TkPlusAssign
+                        | hjq.TkMinusAssign
+                        | hjq.TkStarAssign
+                        | hjq.TkSlashAssign
+                        | hjq.TkPercentAssign
+                        | hjq.TkAltAssign
+                        | hjq.TkNum(..)
+                        | hjq.TkStrMid(..)
+                        | hjq.TkStrEnd(..)
+                        | hjq.TkFormat(..)
+                        | hjq.TkVar(..)
+                        | hjq.TkField(..)
+                        | hjq.TkIdent(..) => break,
                 }
             },
             TkLBrack => {
@@ -785,7 +1396,46 @@ fn parse_postfix(mut p: Parser) -> Result[u64, CompileError] {
                 let _ = p_bump(mut p)
                 base = p_add(mut p, EOpt(base))
             },
-            _ => break,
+            hjq.TkEof
+                | hjq.TkDotDot
+                | hjq.TkPipe
+                | hjq.TkComma
+                | hjq.TkSemi
+                | hjq.TkColon
+                | hjq.TkAlt
+                | hjq.TkAltDestruct
+                | hjq.TkLParen
+                | hjq.TkRParen
+                | hjq.TkRBrack
+                | hjq.TkLBrace
+                | hjq.TkRBrace
+                | hjq.TkPlus
+                | hjq.TkMinus
+                | hjq.TkStar
+                | hjq.TkSlash
+                | hjq.TkPercent
+                | hjq.TkEq
+                | hjq.TkNe
+                | hjq.TkLt
+                | hjq.TkLe
+                | hjq.TkGt
+                | hjq.TkGe
+                | hjq.TkAssign
+                | hjq.TkUpdate
+                | hjq.TkPlusAssign
+                | hjq.TkMinusAssign
+                | hjq.TkStarAssign
+                | hjq.TkSlashAssign
+                | hjq.TkPercentAssign
+                | hjq.TkAltAssign
+                | hjq.TkNum(..)
+                | hjq.TkStr(..)
+                | hjq.TkStrStart(..)
+                | hjq.TkStrMid(..)
+                | hjq.TkStrEnd(..)
+                | hjq.TkFormat(..)
+                | hjq.TkVar(..)
+                | hjq.TkIdent(..) => break,
         }
     }
     Ok(base)
@@ -798,7 +1448,32 @@ fn is_const_non_string(p: Parser, id: u64) -> bool {
         ELitNum(_, _) => true,
         EArr(_) => true,
         EObj(_) => true,
-        _ => false,
+        hjq.EIdentity
+            | hjq.ERecurse
+            | hjq.ELitStr(..)
+            | hjq.EInterp(..)
+            | hjq.EFormat(..)
+            | hjq.EVar(..)
+            | hjq.ELoc(..)
+            | hjq.EPipe(..)
+            | hjq.EComma(..)
+            | hjq.EBind(..)
+            | hjq.EBin(..)
+            | hjq.ENeg(..)
+            | hjq.EAssign(..)
+            | hjq.EField(..)
+            | hjq.EIndex(..)
+            | hjq.ESlice(..)
+            | hjq.EIter(..)
+            | hjq.EOpt(..)
+            | hjq.EIf(..)
+            | hjq.ETry(..)
+            | hjq.EReduce(..)
+            | hjq.EForeach(..)
+            | hjq.ELabel(..)
+            | hjq.EBreak(..)
+            | hjq.EDefs(..)
+            | hjq.ECall(..) => false,
     }
 }
 
@@ -923,7 +1598,45 @@ fn parse_object(mut p: Parser) -> Result[u64, CompileError] {
                 let val = parse_pipe_level(mut p, false)?
                 list.push(mut pairs, ObjPair(key: KeyExpr(ke), val: val, shorthand_expr_key: false))
             },
-            _ => {
+            hjq.TkEof
+                | hjq.TkDot
+                | hjq.TkDotDot
+                | hjq.TkPipe
+                | hjq.TkComma
+                | hjq.TkSemi
+                | hjq.TkColon
+                | hjq.TkQuest
+                | hjq.TkAlt
+                | hjq.TkAltDestruct
+                | hjq.TkRParen
+                | hjq.TkLBrack
+                | hjq.TkRBrack
+                | hjq.TkLBrace
+                | hjq.TkRBrace
+                | hjq.TkPlus
+                | hjq.TkMinus
+                | hjq.TkStar
+                | hjq.TkSlash
+                | hjq.TkPercent
+                | hjq.TkEq
+                | hjq.TkNe
+                | hjq.TkLt
+                | hjq.TkLe
+                | hjq.TkGt
+                | hjq.TkGe
+                | hjq.TkAssign
+                | hjq.TkUpdate
+                | hjq.TkPlusAssign
+                | hjq.TkMinusAssign
+                | hjq.TkStarAssign
+                | hjq.TkSlashAssign
+                | hjq.TkPercentAssign
+                | hjq.TkAltAssign
+                | hjq.TkNum(..)
+                | hjq.TkStrMid(..)
+                | hjq.TkStrEnd(..)
+                | hjq.TkFormat(..)
+                | hjq.TkField(..) => {
                 return Error(compile_err(
                     "May need parentheses around object key expression",
                     tok.line,
@@ -944,7 +1657,48 @@ fn parse_object(mut p: Parser) -> Result[u64, CompileError] {
                 let _ = p_bump(mut p)
                 break
             },
-            _ => {
+            hjq.TkEof
+                | hjq.TkDot
+                | hjq.TkDotDot
+                | hjq.TkPipe
+                | hjq.TkSemi
+                | hjq.TkColon
+                | hjq.TkQuest
+                | hjq.TkAlt
+                | hjq.TkAltDestruct
+                | hjq.TkLParen
+                | hjq.TkRParen
+                | hjq.TkLBrack
+                | hjq.TkRBrack
+                | hjq.TkLBrace
+                | hjq.TkPlus
+                | hjq.TkMinus
+                | hjq.TkStar
+                | hjq.TkSlash
+                | hjq.TkPercent
+                | hjq.TkEq
+                | hjq.TkNe
+                | hjq.TkLt
+                | hjq.TkLe
+                | hjq.TkGt
+                | hjq.TkGe
+                | hjq.TkAssign
+                | hjq.TkUpdate
+                | hjq.TkPlusAssign
+                | hjq.TkMinusAssign
+                | hjq.TkStarAssign
+                | hjq.TkSlashAssign
+                | hjq.TkPercentAssign
+                | hjq.TkAltAssign
+                | hjq.TkNum(..)
+                | hjq.TkStr(..)
+                | hjq.TkStrStart(..)
+                | hjq.TkStrMid(..)
+                | hjq.TkStrEnd(..)
+                | hjq.TkFormat(..)
+                | hjq.TkVar(..)
+                | hjq.TkField(..)
+                | hjq.TkIdent(..) => {
                 return Error(compile_err(
                     "Expected ',' or '}' in object constructor",
                     next.line,
@@ -1004,7 +1758,47 @@ fn parse_primary(mut p: Parser) -> Result[u64, CompileError] {
                     let id_e = p_add(mut p, EIdentity)
                     parse_bracket_suffix(mut p, id_e)
                 },
-                _ => Ok(p_add(mut p, EIdentity)),
+                hjq.TkEof
+                    | hjq.TkDot
+                    | hjq.TkDotDot
+                    | hjq.TkPipe
+                    | hjq.TkComma
+                    | hjq.TkSemi
+                    | hjq.TkColon
+                    | hjq.TkQuest
+                    | hjq.TkAlt
+                    | hjq.TkAltDestruct
+                    | hjq.TkLParen
+                    | hjq.TkRParen
+                    | hjq.TkRBrack
+                    | hjq.TkLBrace
+                    | hjq.TkRBrace
+                    | hjq.TkPlus
+                    | hjq.TkMinus
+                    | hjq.TkStar
+                    | hjq.TkSlash
+                    | hjq.TkPercent
+                    | hjq.TkEq
+                    | hjq.TkNe
+                    | hjq.TkLt
+                    | hjq.TkLe
+                    | hjq.TkGt
+                    | hjq.TkGe
+                    | hjq.TkAssign
+                    | hjq.TkUpdate
+                    | hjq.TkPlusAssign
+                    | hjq.TkMinusAssign
+                    | hjq.TkStarAssign
+                    | hjq.TkSlashAssign
+                    | hjq.TkPercentAssign
+                    | hjq.TkAltAssign
+                    | hjq.TkNum(..)
+                    | hjq.TkStrMid(..)
+                    | hjq.TkStrEnd(..)
+                    | hjq.TkFormat(..)
+                    | hjq.TkVar(..)
+                    | hjq.TkField(..)
+                    | hjq.TkIdent(..) => Ok(p_add(mut p, EIdentity)),
             }
         },
         TkNum(n, text) => {
@@ -1027,7 +1821,48 @@ fn parse_primary(mut p: Parser) -> Result[u64, CompileError] {
                     Ok(p_add(mut p, EInterp(Some(fk), take parts)))
                 },
                 TkStrStart(_) => parse_interp(mut p, Some(fk)),
-                _ => Ok(p_add(mut p, EFormat(fk))),
+                hjq.TkEof
+                    | hjq.TkDot
+                    | hjq.TkDotDot
+                    | hjq.TkPipe
+                    | hjq.TkComma
+                    | hjq.TkSemi
+                    | hjq.TkColon
+                    | hjq.TkQuest
+                    | hjq.TkAlt
+                    | hjq.TkAltDestruct
+                    | hjq.TkLParen
+                    | hjq.TkRParen
+                    | hjq.TkLBrack
+                    | hjq.TkRBrack
+                    | hjq.TkLBrace
+                    | hjq.TkRBrace
+                    | hjq.TkPlus
+                    | hjq.TkMinus
+                    | hjq.TkStar
+                    | hjq.TkSlash
+                    | hjq.TkPercent
+                    | hjq.TkEq
+                    | hjq.TkNe
+                    | hjq.TkLt
+                    | hjq.TkLe
+                    | hjq.TkGt
+                    | hjq.TkGe
+                    | hjq.TkAssign
+                    | hjq.TkUpdate
+                    | hjq.TkPlusAssign
+                    | hjq.TkMinusAssign
+                    | hjq.TkStarAssign
+                    | hjq.TkSlashAssign
+                    | hjq.TkPercentAssign
+                    | hjq.TkAltAssign
+                    | hjq.TkNum(..)
+                    | hjq.TkStrMid(..)
+                    | hjq.TkStrEnd(..)
+                    | hjq.TkFormat(..)
+                    | hjq.TkVar(..)
+                    | hjq.TkField(..)
+                    | hjq.TkIdent(..) => Ok(p_add(mut p, EFormat(fk))),
             }
         },
         TkVar(vname) => {
@@ -1171,7 +2006,48 @@ fn parse_primary(mut p: Parser) -> Result[u64, CompileError] {
                                     let _ = p_bump(mut p)
                                     break
                                 },
-                                _ => {
+                                hjq.TkEof
+                                    | hjq.TkDot
+                                    | hjq.TkDotDot
+                                    | hjq.TkPipe
+                                    | hjq.TkComma
+                                    | hjq.TkColon
+                                    | hjq.TkQuest
+                                    | hjq.TkAlt
+                                    | hjq.TkAltDestruct
+                                    | hjq.TkLParen
+                                    | hjq.TkLBrack
+                                    | hjq.TkRBrack
+                                    | hjq.TkLBrace
+                                    | hjq.TkRBrace
+                                    | hjq.TkPlus
+                                    | hjq.TkMinus
+                                    | hjq.TkStar
+                                    | hjq.TkSlash
+                                    | hjq.TkPercent
+                                    | hjq.TkEq
+                                    | hjq.TkNe
+                                    | hjq.TkLt
+                                    | hjq.TkLe
+                                    | hjq.TkGt
+                                    | hjq.TkGe
+                                    | hjq.TkAssign
+                                    | hjq.TkUpdate
+                                    | hjq.TkPlusAssign
+                                    | hjq.TkMinusAssign
+                                    | hjq.TkStarAssign
+                                    | hjq.TkSlashAssign
+                                    | hjq.TkPercentAssign
+                                    | hjq.TkAltAssign
+                                    | hjq.TkNum(..)
+                                    | hjq.TkStr(..)
+                                    | hjq.TkStrStart(..)
+                                    | hjq.TkStrMid(..)
+                                    | hjq.TkStrEnd(..)
+                                    | hjq.TkFormat(..)
+                                    | hjq.TkVar(..)
+                                    | hjq.TkField(..)
+                                    | hjq.TkIdent(..) => {
                                     return Error(compile_err(
                                         "Expected ';' or ')' in function call arguments",
                                         sep.line,
@@ -1185,7 +2061,40 @@ fn parse_primary(mut p: Parser) -> Result[u64, CompileError] {
                 Ok(p_add(mut p, ECall(clone(name), take args)))
             }
         },
-        _ => Error(compile_err("Syntax error: unexpected token", tok.line, tok.col)),
+        hjq.TkEof
+            | hjq.TkPipe
+            | hjq.TkComma
+            | hjq.TkSemi
+            | hjq.TkColon
+            | hjq.TkQuest
+            | hjq.TkAlt
+            | hjq.TkAltDestruct
+            | hjq.TkRParen
+            | hjq.TkRBrack
+            | hjq.TkRBrace
+            | hjq.TkPlus
+            | hjq.TkMinus
+            | hjq.TkStar
+            | hjq.TkSlash
+            | hjq.TkPercent
+            | hjq.TkEq
+            | hjq.TkNe
+            | hjq.TkLt
+            | hjq.TkLe
+            | hjq.TkGt
+            | hjq.TkGe
+            | hjq.TkAssign
+            | hjq.TkUpdate
+            | hjq.TkPlusAssign
+            | hjq.TkMinusAssign
+            | hjq.TkStarAssign
+            | hjq.TkSlashAssign
+            | hjq.TkPercentAssign
+            | hjq.TkAltAssign
+            | hjq.TkStrMid(..)
+            | hjq.TkStrEnd(
+                ..,
+            ) => Error(compile_err("Syntax error: unexpected token", tok.line, tok.col)),
     }
 }
 
@@ -1197,7 +2106,36 @@ fn is_const_expr(exprs: List[Expr], id: u64) -> bool {
         ELitStr(_) => true,
         ENeg(inner) => match view exprs[inner] {
             ELitNum(_, _) => true,
-            _ => false,
+            hjq.EIdentity
+                | hjq.ERecurse
+                | hjq.ELitNull
+                | hjq.ELitBool(..)
+                | hjq.ELitStr(..)
+                | hjq.EInterp(..)
+                | hjq.EFormat(..)
+                | hjq.EVar(..)
+                | hjq.ELoc(..)
+                | hjq.EPipe(..)
+                | hjq.EComma(..)
+                | hjq.EBind(..)
+                | hjq.EBin(..)
+                | hjq.ENeg(..)
+                | hjq.EAssign(..)
+                | hjq.EField(..)
+                | hjq.EIndex(..)
+                | hjq.ESlice(..)
+                | hjq.EIter(..)
+                | hjq.EOpt(..)
+                | hjq.EArr(..)
+                | hjq.EObj(..)
+                | hjq.EIf(..)
+                | hjq.ETry(..)
+                | hjq.EReduce(..)
+                | hjq.EForeach(..)
+                | hjq.ELabel(..)
+                | hjq.EBreak(..)
+                | hjq.EDefs(..)
+                | hjq.ECall(..) => false,
         },
         EArr(None) => true,
         EArr(Some(inner)) => is_const_list_expr(exprs, inner),
@@ -1217,14 +2155,67 @@ fn is_const_expr(exprs: List[Expr], id: u64) -> bool {
             }
             true
         },
-        _ => false,
+        hjq.EIdentity
+            | hjq.ERecurse
+            | hjq.EInterp(..)
+            | hjq.EFormat(..)
+            | hjq.EVar(..)
+            | hjq.ELoc(..)
+            | hjq.EPipe(..)
+            | hjq.EComma(..)
+            | hjq.EBind(..)
+            | hjq.EBin(..)
+            | hjq.EAssign(..)
+            | hjq.EField(..)
+            | hjq.EIndex(..)
+            | hjq.ESlice(..)
+            | hjq.EIter(..)
+            | hjq.EOpt(..)
+            | hjq.EArr(..)
+            | hjq.EIf(..)
+            | hjq.ETry(..)
+            | hjq.EReduce(..)
+            | hjq.EForeach(..)
+            | hjq.ELabel(..)
+            | hjq.EBreak(..)
+            | hjq.EDefs(..)
+            | hjq.ECall(..) => false,
     }
 }
 
 fn is_const_list_expr(exprs: List[Expr], id: u64) -> bool {
     match view exprs[id] {
         EComma(a, b) => is_const_list_expr(exprs, a) && is_const_list_expr(exprs, b),
-        _ => is_const_expr(exprs, id),
+        hjq.EIdentity
+            | hjq.ERecurse
+            | hjq.ELitNull
+            | hjq.ELitBool(..)
+            | hjq.ELitNum(..)
+            | hjq.ELitStr(..)
+            | hjq.EInterp(..)
+            | hjq.EFormat(..)
+            | hjq.EVar(..)
+            | hjq.ELoc(..)
+            | hjq.EPipe(..)
+            | hjq.EBind(..)
+            | hjq.EBin(..)
+            | hjq.ENeg(..)
+            | hjq.EAssign(..)
+            | hjq.EField(..)
+            | hjq.EIndex(..)
+            | hjq.ESlice(..)
+            | hjq.EIter(..)
+            | hjq.EOpt(..)
+            | hjq.EArr(..)
+            | hjq.EObj(..)
+            | hjq.EIf(..)
+            | hjq.ETry(..)
+            | hjq.EReduce(..)
+            | hjq.EForeach(..)
+            | hjq.ELabel(..)
+            | hjq.EBreak(..)
+            | hjq.EDefs(..)
+            | hjq.ECall(..) => is_const_expr(exprs, id),
     }
 }
 

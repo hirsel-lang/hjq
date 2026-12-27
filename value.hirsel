@@ -177,7 +177,7 @@ pub fn val_truthy(v: Value) -> bool noalloc {
     match v {
         Null => false,
         Bool(b) => b,
-        _ => true,
+        Num(..) | Str(..) | Arr(..) | Obj(..) => true,
     }
 }
 
@@ -257,11 +257,11 @@ fn val_eq_depth(a: Value, b: Value, depth: u64) -> Result[bool, String] {
     match view a {
         Null => match view b {
             Null => Ok(true),
-            _ => Ok(false),
+            Bool(..) | Num(..) | Str(..) | Arr(..) | Obj(..) => Ok(false),
         },
         Bool(x) => match view b {
             Bool(y) => Ok(x == y),
-            _ => Ok(false),
+            Null | Num(..) | Str(..) | Arr(..) | Obj(..) => Ok(false),
         },
         Num(x, sx) => match view b {
             Num(y, sy) => {
@@ -271,15 +271,15 @@ fn val_eq_depth(a: Value, b: Value, depth: u64) -> Result[bool, String] {
                     Ok(float.eq(x, y) && literal_tie(x, sx, y, sy) == Equal)
                 }
             },
-            _ => Ok(false),
+            Null | Bool(..) | Str(..) | Arr(..) | Obj(..) => Ok(false),
         },
         Str(x) => match view b {
             Str(y) => Ok(x == y),
-            _ => Ok(false),
+            Null | Bool(..) | Num(..) | Arr(..) | Obj(..) => Ok(false),
         },
         Arr(xs) => match view b {
             Arr(ys) => array_eq(xs, ys, depth),
-            _ => Ok(false),
+            Null | Bool(..) | Num(..) | Str(..) | Obj(..) => Ok(false),
         },
         Obj(ox) => match view b {
             Obj(oy) => {
@@ -299,7 +299,7 @@ fn val_eq_depth(a: Value, b: Value, depth: u64) -> Result[bool, String] {
                 }
                 Ok(true)
             },
-            _ => Ok(false),
+            Null | Bool(..) | Num(..) | Str(..) | Arr(..) => Ok(false),
         },
     }
 }
@@ -351,7 +351,10 @@ fn array_cmp(xs: List[Value], ys: List[Value], depth: u64) -> Result[Order, Stri
     for i in 0u64 .. m {
         let c = match (view xs[i], view ys[i]) {
             (Arr(a), Arr(b)) => array_cmp(a, b, depth + 1)?,
-            _ => val_cmp_depth(xs[i], ys[i], depth + 1)?,
+            (
+                Null | Bool(..) | Num(..) | Str(..) | Arr(..) | Obj(..),
+                Null | Bool(..) | Num(..) | Str(..) | Arr(..) | Obj(..)
+            ) => val_cmp_depth(xs[i], ys[i], depth + 1)?,
         }
         if c != Equal {
             return Ok(c)
@@ -390,15 +393,15 @@ fn val_cmp_depth(a: Value, b: Value, depth: u64) -> Result[Order, String] {
                     Ok(literal_tie(x, sx, y, sy))
                 }
             },
-            _ => Ok(Equal),
+            Null | Bool(..) | Str(..) | Arr(..) | Obj(..) => Ok(Equal),
         },
         Str(x) => match view b {
             Str(y) => Ok(list.compare_bytes(string.as_bytes(x), string.as_bytes(y))),
-            _ => Ok(Equal),
+            Null | Bool(..) | Num(..) | Arr(..) | Obj(..) => Ok(Equal),
         },
         Arr(xs) => match view b {
             Arr(ys) => array_cmp(xs, ys, depth),
-            _ => Ok(Equal),
+            Null | Bool(..) | Num(..) | Str(..) | Obj(..) => Ok(Equal),
         },
         Obj(ox) => match view b {
             Obj(oy) => {
@@ -431,7 +434,7 @@ fn val_cmp_depth(a: Value, b: Value, depth: u64) -> Result[Order, String] {
                 }
                 Ok(Equal)
             },
-            _ => Ok(Equal),
+            Null | Bool(..) | Num(..) | Str(..) | Arr(..) => Ok(Equal),
         },
     }
 }
@@ -447,11 +450,11 @@ fn val_contains_depth(a: Value, b: Value, depth: u64) -> Result[bool, String] {
     match view a {
         Null => match view b {
             Null => return Ok(true),
-            _ => {},
+            Bool(..) | Num(..) | Str(..) | Arr(..) | Obj(..) => {},
         },
         Bool(x) => match view b {
             Bool(y) => return Ok(x == y),
-            _ => {},
+            Null | Num(..) | Str(..) | Arr(..) | Obj(..) => {},
         },
         Num(x, sx) => match view b {
             Num(y, sy) => {
@@ -461,11 +464,11 @@ fn val_contains_depth(a: Value, b: Value, depth: u64) -> Result[bool, String] {
                     return Ok(float.eq(x, y) && literal_tie(x, sx, y, sy) == Equal)
                 }
             },
-            _ => {},
+            Null | Bool(..) | Str(..) | Arr(..) | Obj(..) => {},
         },
         Str(x) => match view b {
             Str(y) => return Ok(string.contains(x, y)),
-            _ => {},
+            Null | Bool(..) | Num(..) | Arr(..) | Obj(..) => {},
         },
         Arr(xs) => match view b {
             Arr(ys) => {
@@ -488,7 +491,7 @@ fn val_contains_depth(a: Value, b: Value, depth: u64) -> Result[bool, String] {
                 }
                 return Ok(true)
             },
-            _ => {},
+            Null | Bool(..) | Num(..) | Str(..) | Obj(..) => {},
         },
         Obj(ox) => match view b {
             Obj(oy) => {
@@ -509,7 +512,7 @@ fn val_contains_depth(a: Value, b: Value, depth: u64) -> Result[bool, String] {
                 }
                 return Ok(true)
             },
-            _ => {},
+            Null | Bool(..) | Num(..) | Str(..) | Arr(..) => {},
         },
     }
     Error(
@@ -560,9 +563,13 @@ fn obj_merge_recursive_depth(a: ObjData, b: ObjData, depth: u64) -> Result[ObjDa
                 let merged = match view a.entries[i].val {
                     Obj(oa) => match view b.entries[bpos].val {
                         Obj(ob) => object(obj_merge_recursive_depth(oa, ob, depth + 1)?),
-                        _ => val_clone(b.entries[bpos].val),
+                        Null
+                            | Bool(..)
+                            | Num(..)
+                            | Str(..)
+                            | Arr(..) => val_clone(b.entries[bpos].val),
                     },
-                    _ => val_clone(b.entries[bpos].val),
+                    Null | Bool(..) | Num(..) | Str(..) | Arr(..) => val_clone(b.entries[bpos].val),
                 }
                 obj_set(mut out, clone(k), take merged)
             },
@@ -633,7 +640,7 @@ pub fn val_add_into(mut acc: Value, b: Value) -> Result[(), String] {
                 return Ok(())
             }
         },
-        _ => {},
+        Bool(..) => {},
     }
     Error(
         "\(val_type_name(acc)) (\(val_preview(acc))) and \(val_type_name(b)) (\(val_preview(b))) cannot be added",
@@ -670,7 +677,10 @@ pub fn val_add(a: Value, b: Value) -> Result[Value, String] {
             Ok(array(take out))
         },
         (Obj(ox), Obj(oy)) => Ok(object(obj_merge_shallow(ox, oy))),
-        _ => Error(
+        (
+            Null | Bool(..) | Num(..) | Str(..) | Arr(..) | Obj(..),
+            Null | Bool(..) | Num(..) | Str(..) | Arr(..) | Obj(..)
+        ) => Error(
             "\(val_type_name(a)) (\(val_preview(a))) and \(val_type_name(b)) (\(val_preview(b))) cannot be added",
         ),
     }
@@ -695,7 +705,10 @@ pub fn val_sub(a: Value, b: Value) -> Result[Value, String] {
             }
             Ok(array(take out))
         },
-        _ => Error(
+        (
+            Null | Bool(..) | Num(..) | Str(..) | Arr(..) | Obj(..),
+            Null | Bool(..) | Num(..) | Str(..) | Arr(..) | Obj(..)
+        ) => Error(
             "\(val_type_name(a)) (\(val_preview(a))) and \(val_type_name(b)) (\(val_preview(b))) cannot be subtracted",
         ),
     }
@@ -738,7 +751,10 @@ pub fn val_mul(a: Value, b: Value) -> Result[Value, String] {
         (Str(s), Num(n, _)) => repeat_str(s, n),
         (Num(n, _), Str(s)) => repeat_str(s, n),
         (Obj(ox), Obj(oy)) => Ok(object(obj_merge_recursive(ox, oy)?)),
-        _ => Error(
+        (
+            Null | Bool(..) | Num(..) | Str(..) | Arr(..) | Obj(..),
+            Null | Bool(..) | Num(..) | Str(..) | Arr(..) | Obj(..)
+        ) => Error(
             "\(val_type_name(a)) (\(val_preview(a))) and \(val_type_name(b)) (\(val_preview(b))) cannot be multiplied",
         ),
     }
@@ -795,7 +811,10 @@ pub fn val_div(a: Value, b: Value) -> Result[Value, String] {
                 Ok(array(split_string(s, sep)))
             }
         },
-        _ => Error(
+        (
+            Null | Bool(..) | Num(..) | Str(..) | Arr(..) | Obj(..),
+            Null | Bool(..) | Num(..) | Str(..) | Arr(..) | Obj(..)
+        ) => Error(
             "\(val_type_name(a)) (\(val_preview(a))) and \(val_type_name(b)) (\(val_preview(b))) cannot be divided",
         ),
     }
@@ -825,7 +844,10 @@ pub fn val_mod(a: Value, b: Value) -> Result[Value, String] {
             let r = xi % yi
             Ok(number(float.from_int(r)))
         },
-        _ => Error(
+        (
+            Null | Bool(..) | Num(..) | Str(..) | Arr(..) | Obj(..),
+            Null | Bool(..) | Num(..) | Str(..) | Arr(..) | Obj(..)
+        ) => Error(
             "\(val_type_name(a)) (\(val_preview(a))) and \(val_type_name(b)) (\(val_preview(b))) cannot be divided (remainder)",
         ),
     }
@@ -855,7 +877,11 @@ pub fn clamp_to_i64(x: f64) -> i64 noalloc {
 pub fn val_neg(a: Value) -> Result[Value, String] {
     match a {
         Num(x, text) => Ok(Num(negated(x, text), clone(text))),
-        _ => Error("\(val_type_name(a)) (\(val_preview(a))) cannot be negated"),
+        Null
+            | Bool(..)
+            | Str(..)
+            | Arr(..)
+            | Obj(..) => Error("\(val_type_name(a)) (\(val_preview(a))) cannot be negated"),
     }
 }
 
@@ -972,6 +998,6 @@ fn literal_tie(x: f64, a: NumericSource, y: f64, b: NumericSource) -> Order {
         (Decimal(s), Decimal(t)) => literal_order(x, s, y, t),
         (SmallInteger, Decimal(t)) => literal_order(x, format_compact(number(float.abs(x))), y, t),
         (Decimal(s), SmallInteger) => literal_order(x, s, y, format_compact(number(float.abs(y)))),
-        _ => Equal,
+        (Computed | SmallInteger | Decimal(..), Computed | SmallInteger | Decimal(..)) => Equal,
     }
 }

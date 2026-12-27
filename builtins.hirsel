@@ -277,7 +277,10 @@ fn eval_walk(
             }
             eval_expr(prog, f_expr, object(take next_obj), env, mut st, emit)
         },
-        other => eval_expr(prog, f_expr, other, env, mut st, emit),
+        Null => eval_expr(prog, f_expr, Null, env, mut st, emit),
+        Bool(b) => eval_expr(prog, f_expr, Bool(b), env, mut st, emit),
+        Num(x, text) => eval_expr(prog, f_expr, Num(x, clone(text)), env, mut st, emit),
+        Str(s) => eval_expr(prog, f_expr, Str(clone(s)), env, mut st, emit),
     }
 }
 
@@ -299,7 +302,7 @@ fn eval_recurse_custom(
         let mut nexts = match eval_collect(prog, f_expr, cur, env, mut st) {
             Ok(take xs) => take xs,
             Error(RuntimeErr(_)) => return Ok(FlowNext),
-            Error(take e) => return Error(take e),
+            Error(HaltErr(code, opt)) => return Error(HaltErr(code, opt)),
         }
         let n = list.len(nexts)
         if n == 0 {
@@ -353,7 +356,7 @@ fn emit_all_paths(
 ) -> Result[Flow, EvalError] waits {
     let is_leaf = match v {
         Arr(_) | Obj(_) => false,
-        _ => true,
+        hjq.Null | hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) => true,
     }
     if list.len(path) > 0 && (!only_leaves || is_leaf) {
         let keep = match filter_opt {
@@ -413,7 +416,7 @@ fn emit_all_paths(
             }
             Ok(FlowNext)
         },
-        _ => Ok(FlowNext),
+        hjq.Null | hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) => Ok(FlowNext),
     }
 }
 
@@ -595,7 +598,7 @@ pub fn eval_builtin(
         let nv = eval_single(prog, args[0], input, env, mut st)?
         let code: u8 = match nv {
             Num(x, _) => int.truncate(clamp_to_i64(x)),
-            _ => 5,
+            hjq.Null | hjq.Bool(..) | hjq.Str(..) | hjq.Arr(..) | hjq.Obj(..) => 5,
         }
         return Error(HaltErr(code, Some(val_clone(input))))
     }
@@ -662,7 +665,13 @@ pub fn eval_builtin(
     if name == "utf8bytelength" && arity == 0 {
         return match input {
             Str(s) => emit(mut st, number(float.from_int(string.byte_len(s)))),
-            _ => Error(runtime_err(
+            hjq.Null
+                | hjq.Bool(..)
+                | hjq.Num(..)
+                | hjq.Arr(..)
+                | hjq.Obj(
+                    ..,
+                ) => Error(runtime_err(
                 "\(val_type_name(input)) (\(val_preview(input))) only strings have UTF-8 byte length",
             )),
         }
@@ -682,7 +691,7 @@ pub fn eval_builtin(
     if name == "iterables" && arity == 0 {
         match input {
             Arr(_) | Obj(_) => return emit(mut st, val_clone(input)),
-            _ => return Ok(FlowNext),
+            hjq.Null | hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) => return Ok(FlowNext),
         }
     }
     if name == "booleans" && arity == 0 {
@@ -734,31 +743,50 @@ pub fn eval_builtin(
     if name == "scalars" && arity == 0 {
         match input {
             Arr(_) | Obj(_) => return Ok(FlowNext),
-            _ => return emit(mut st, val_clone(input)),
+            hjq.Null
+                | hjq.Bool(..)
+                | hjq.Num(..)
+                | hjq.Str(..) => return emit(mut st, val_clone(input)),
         }
     }
     if name == "isnan" && arity == 0 {
         return match input {
             Num(x, _) => emit(mut st, Bool(float.is_nan(x))),
-            _ => emit(mut st, Bool(false)),
+            hjq.Null
+                | hjq.Bool(..)
+                | hjq.Str(..)
+                | hjq.Arr(..)
+                | hjq.Obj(..) => emit(mut st, Bool(false)),
         }
     }
     if name == "isinfinite" && arity == 0 {
         return match input {
             Num(x, _) => emit(mut st, Bool(float.is_infinite(x))),
-            _ => emit(mut st, Bool(false)),
+            hjq.Null
+                | hjq.Bool(..)
+                | hjq.Str(..)
+                | hjq.Arr(..)
+                | hjq.Obj(..) => emit(mut st, Bool(false)),
         }
     }
     if name == "isfinite" && arity == 0 {
         return match input {
             Num(x, _) => emit(mut st, Bool(float.is_finite(x))),
-            _ => emit(mut st, Bool(false)),
+            hjq.Null
+                | hjq.Bool(..)
+                | hjq.Str(..)
+                | hjq.Arr(..)
+                | hjq.Obj(..) => emit(mut st, Bool(false)),
         }
     }
     if name == "isnormal" && arity == 0 {
         return match input {
             Num(x, _) => emit(mut st, Bool(float.is_normal(x))),
-            _ => emit(mut st, Bool(false)),
+            hjq.Null
+                | hjq.Bool(..)
+                | hjq.Str(..)
+                | hjq.Arr(..)
+                | hjq.Obj(..) => emit(mut st, Bool(false)),
         }
     }
     if name == "infinite" && arity == 0 {
@@ -785,7 +813,14 @@ pub fn eval_builtin(
                 }
                 emit(mut st, array(take out))
             },
-            _ => Error(runtime_err("\(val_type_name(input)) (\(val_preview(input))) has no keys")),
+            hjq.Null
+                | hjq.Bool(..)
+                | hjq.Num(..)
+                | hjq.Str(
+                    ..,
+                ) => Error(runtime_err(
+                "\(val_type_name(input)) (\(val_preview(input))) has no keys",
+            )),
         }
     }
     if name == "keys_unsorted" && arity == 0 {
@@ -806,7 +841,14 @@ pub fn eval_builtin(
                 }
                 emit(mut st, array(take out))
             },
-            _ => Error(runtime_err("\(val_type_name(input)) (\(val_preview(input))) has no keys")),
+            hjq.Null
+                | hjq.Bool(..)
+                | hjq.Num(..)
+                | hjq.Str(
+                    ..,
+                ) => Error(runtime_err(
+                "\(val_type_name(input)) (\(val_preview(input))) has no keys",
+            )),
         }
     }
     if name == "has" && arity == 1 {
@@ -827,9 +869,14 @@ pub fn eval_builtin(
                         }
                     }
                 },
-                (a, b) => {
+                (Null, Null | Bool(..) | Num(..) | Str(..) | Arr(..) | Obj(..))
+                    | (Bool(..), Null | Bool(..) | Num(..) | Str(..) | Arr(..) | Obj(..))
+                    | (Num(..), Null | Bool(..) | Num(..) | Str(..) | Arr(..) | Obj(..))
+                    | (Str(..), Null | Bool(..) | Num(..) | Str(..) | Arr(..) | Obj(..))
+                    | (Arr(..), Null | Bool(..) | Str(..) | Arr(..) | Obj(..))
+                    | (Obj(..), Null | Bool(..) | Num(..) | Arr(..) | Obj(..)) => {
                     return Error(runtime_err(
-                        "Cannot check whether \(val_type_name(a)) has a \(val_type_name(b)) key",
+                        "Cannot check whether \(val_type_name(input)) has a key",
                     ))
                 },
             }
@@ -858,9 +905,14 @@ pub fn eval_builtin(
                         }
                     }
                 },
-                (a, b) => {
+                (Null, Null | Bool(..) | Num(..) | Str(..) | Arr(..) | Obj(..))
+                    | (Bool(..), Null | Bool(..) | Num(..) | Str(..) | Arr(..) | Obj(..))
+                    | (Num(..), Null | Bool(..) | Num(..) | Str(..) | Arr(..) | Obj(..))
+                    | (Str(..), Null | Bool(..) | Num(..) | Str(..) | Arr(..) | Obj(..))
+                    | (Arr(..), Null | Bool(..) | Str(..) | Arr(..) | Obj(..))
+                    | (Obj(..), Null | Bool(..) | Num(..) | Arr(..) | Obj(..)) => {
                     return Error(runtime_err(
-                        "Cannot check whether \(val_type_name(a)) has a \(val_type_name(b)) key",
+                        "Cannot check whether \(val_type_name(input)) has a key",
                     ))
                 },
             }
@@ -918,7 +970,7 @@ pub fn eval_builtin(
                 }
                 return emit(mut st, array(take out))
             },
-            _ => {
+            hjq.Null | hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) => {
                 return Error(runtime_err(
                     "Cannot iterate over \(val_type_name(input)) (\(val_preview(input)))",
                 ))
@@ -981,7 +1033,7 @@ pub fn eval_builtin(
                 }
                 return emit(mut st, object(take out))
             },
-            _ => {
+            hjq.Null | hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) => {
                 return Error(runtime_err(
                     "Cannot iterate over \(val_type_name(input)) (\(val_preview(input)))",
                 ))
@@ -1012,7 +1064,14 @@ pub fn eval_builtin(
                 }
                 emit(mut st, array(take out))
             },
-            _ => Error(runtime_err("\(val_type_name(input)) (\(val_preview(input))) has no keys")),
+            hjq.Null
+                | hjq.Bool(..)
+                | hjq.Num(..)
+                | hjq.Str(
+                    ..,
+                ) => Error(runtime_err(
+                "\(val_type_name(input)) (\(val_preview(input))) has no keys",
+            )),
         }
     }
     if name == "from_entries" && arity == 0 {
@@ -1550,7 +1609,10 @@ pub fn eval_builtin(
                     }
                     take out
                 },
-                _ => {
+                (
+                    hjq.Null | hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) | hjq.Arr(..) | hjq.Obj(..),
+                    hjq.Null | hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) | hjq.Arr(..) | hjq.Obj(..)
+                ) => {
                     return Error(runtime_err(
                         "Cannot find index of \(val_type_name(needles[i])) in \(val_type_name(input))",
                     ))
@@ -1969,7 +2031,7 @@ pub fn eval_builtin(
             let nexts = match eval_collect(prog, args[0], cur, env, mut st) {
                 Ok(take vs) => take vs,
                 Error(RuntimeErr(_)) => return Ok(FlowNext),
-                Error(take e) => return Error(take e),
+                Error(HaltErr(code, opt)) => return Error(HaltErr(code, opt)),
             }
             if list.len(nexts) == 0 {
                 return Ok(FlowNext)
@@ -2105,7 +2167,7 @@ pub fn eval_builtin(
                     obj_set(mut out, val_tostring(kv), val_clone(o.entries[i].val))
                 }
             },
-            _ => {
+            hjq.Null | hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) => {
                 return Error(runtime_err(
                     "Cannot iterate over \(val_type_name(input)) (\(val_preview(input)))",
                 ))

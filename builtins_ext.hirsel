@@ -510,11 +510,19 @@ pub fn eval_builtin_ext(
             Num(_, _) => emit(mut st, val_clone(input)),
             Str(s) => match parse_json_str(s) {
                 Ok(Num(x, take text)) => emit(mut st, Num(x, take text)),
-                _ => Error(runtime_err(
+                Ok(hjq.Null | hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) | hjq.Arr(..) | hjq.Obj(..))
+                    | Error(
+                        ..,
+                    ) => Error(runtime_err(
                     "string (\(val_preview(Str(clone(s))))) cannot be parsed as a number",
                 )),
             },
-            _ => Error(runtime_err(
+            hjq.Null
+                | hjq.Bool(..)
+                | hjq.Arr(..)
+                | hjq.Obj(
+                    ..,
+                ) => Error(runtime_err(
                 "\(val_type_name(input)) (\(val_preview(input))) cannot be parsed as a number",
             )),
         }
@@ -533,7 +541,12 @@ pub fn eval_builtin_ext(
                     ))
                 }
             },
-            _ => Error(runtime_err(
+            hjq.Null
+                | hjq.Num(..)
+                | hjq.Arr(..)
+                | hjq.Obj(
+                    ..,
+                ) => Error(runtime_err(
                 "\(val_type_name(input)) (\(val_preview(input))) cannot be parsed as a boolean",
             )),
         }
@@ -643,9 +656,9 @@ pub fn eval_builtin_ext(
                             "false"
                         },
                     ),
-                    other => {
+                    hjq.Arr(..) | hjq.Obj(..) => {
                         return Error(runtime_err(
-                            "string and \(val_type_name(other)) (\(val_preview(other))) cannot be added",
+                            "string and \(val_type_name(xs[i])) (\(val_preview(xs[i]))) cannot be added",
                         ))
                     },
                 }
@@ -697,7 +710,10 @@ pub fn eval_builtin_ext(
                     Some(rest) => Str(string.from(rest)),
                     None => Str(clone(s)),
                 },
-                _ => val_clone(input),
+                (
+                    hjq.Null | hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) | hjq.Arr(..) | hjq.Obj(..),
+                    hjq.Null | hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) | hjq.Arr(..) | hjq.Obj(..)
+                ) => val_clone(input),
             }
             let fl = emit(mut st, take out_v)?
             if fl != FlowNext {
@@ -714,7 +730,10 @@ pub fn eval_builtin_ext(
                     Some(rest) => Str(string.from(rest)),
                     None => Str(clone(s)),
                 },
-                _ => val_clone(input),
+                (
+                    hjq.Null | hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) | hjq.Arr(..) | hjq.Obj(..),
+                    hjq.Null | hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) | hjq.Arr(..) | hjq.Obj(..)
+                ) => val_clone(input),
             }
             let fl = emit(mut st, take out_v)?
             if fl != FlowNext {
@@ -738,7 +757,10 @@ pub fn eval_builtin_ext(
                     }
                     Str(take s2)
                 },
-                _ => val_clone(input),
+                (
+                    hjq.Null | hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) | hjq.Arr(..) | hjq.Obj(..),
+                    hjq.Null | hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) | hjq.Arr(..) | hjq.Obj(..)
+                ) => val_clone(input),
             }
             let fl = emit(mut st, take out_v)?
             if fl != FlowNext {
@@ -768,7 +790,11 @@ pub fn eval_builtin_ext(
     if name == "abs" && arity == 0 {
         return match input {
             Num(x, text) => emit(mut st, Num(float.abs(x), clone(text))),
-            other => emit(mut st, val_clone(other)),
+            Null => emit(mut st, Null),
+            Bool(b) => emit(mut st, Bool(b)),
+            Str(s) => emit(mut st, Str(clone(s))),
+            Arr(xs) => emit(mut st, array(val_clone_list(xs))),
+            Obj(o) => emit(mut st, object(obj_clone(o))),
         }
     }
     if arity == 0 {
@@ -979,7 +1005,7 @@ pub fn eval_builtin_ext(
                     let (_, _, _, wwd, yyd) = civil_from_days(days)
                     (yy, mm, dd, hh, mmi, ss, wwd, yyd)
                 },
-                _ => {
+                hjq.Null | hjq.Bool(..) | hjq.Str(..) | hjq.Obj(..) => {
                     return Error(runtime_err("\(name)/1 requires parsed datetime inputs"))
                 },
             }
@@ -1006,7 +1032,10 @@ pub fn eval_builtin_ext(
                 match view fvs[i] {
                     Str(fs) => list.push(mut out, clone(fs)),
                     Null => list.push(mut out, string.new()),
-                    _ => return Error(runtime_err("regex flags must be a string")),
+                    hjq.Bool(..)
+                        | hjq.Num(..)
+                        | hjq.Arr(..)
+                        | hjq.Obj(..) => return Error(runtime_err("regex flags must be a string")),
                 }
             }
             take out
@@ -1036,7 +1065,12 @@ pub fn eval_builtin_ext(
                             return Error(runtime_err("regex pattern must be a string"))
                         }
                     },
-                    _ => return Error(runtime_err("regex pattern must be a string")),
+                    hjq.Null
+                        | hjq.Bool(..)
+                        | hjq.Num(..)
+                        | hjq.Obj(
+                            ..,
+                        ) => return Error(runtime_err("regex pattern must be a string")),
                 }
                 let mut flags = parse_re_flags(f_s)?
                 if name == "scan" || name == "splits" {
@@ -1145,7 +1179,10 @@ pub fn eval_builtin_ext(
                 let fs = match view fvs[fi] {
                     Str(s) => clone(s),
                     Null => string.new(),
-                    _ => return Error(runtime_err("split flags must be a string")),
+                    hjq.Bool(..)
+                        | hjq.Num(..)
+                        | hjq.Arr(..)
+                        | hjq.Obj(..) => return Error(runtime_err("split flags must be a string")),
                 }
                 let mut flags = parse_re_flags(fs)?
                 flags.global = true
@@ -1178,7 +1215,10 @@ pub fn eval_builtin_ext(
                 match view fvs[i] {
                     Str(fs) => list.push(mut out, clone(fs)),
                     Null => list.push(mut out, string.new()),
-                    _ => return Error(runtime_err("regex flags must be a string")),
+                    hjq.Bool(..)
+                        | hjq.Num(..)
+                        | hjq.Arr(..)
+                        | hjq.Obj(..) => return Error(runtime_err("regex flags must be a string")),
                 }
             }
             take out

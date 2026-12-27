@@ -839,7 +839,7 @@ fn check_projection(filter: String, data: String, whole: bool) waits {
     let plan = input_plan(p)
     let full = match plan {
         Whole => true,
-        _ => false
+        hjq.Members(..) | hjq.EachMembers(..) | hjq.KeepIf(..) => false
     }
     if full != whole {
         fail("unexpected field demand for \(filter)")
@@ -859,7 +859,10 @@ fn check_projection(filter: String, data: String, whole: bool) waits {
                     }
                 },
                 (Error(RuntimeErr(x)), Error(RuntimeErr(y))) => assert(val_eq(x, y)),
-                _ => fail("projection evaluation"),
+                (
+                    Ok(..) | Error(hjq.RuntimeErr(..) | hjq.HaltErr(..)),
+                    Ok(..) | Error(hjq.RuntimeErr(..) | hjq.HaltErr(..))
+                ) => fail("projection evaluation"),
             }
         },
         (Error(a), Error(b)) => assert(a == b),

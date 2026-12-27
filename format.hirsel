@@ -1,7 +1,7 @@
 pub fn val_tostring(v: Value) -> String {
     match v {
         Str(s) => clone(s),
-        _ => format_compact(v),
+        hjq.Null | hjq.Bool(..) | hjq.Num(..) | hjq.Arr(..) | hjq.Obj(..) => format_compact(v),
     }
 }
 
@@ -118,9 +118,9 @@ fn format_csv(v: Value) -> Result[String, EvalError] {
             Bool(false) => list.append(mut out, b"false"),
             Num(_, _) => write_json_value(mut out, xs[i], compact_format_options(), 0),
             Str(s) => append_quoted(mut out, s, b'"', b"\"\""),
-            other => {
+            hjq.Arr(..) | hjq.Obj(..) => {
                 return Error(runtime_err(
-                    "\(val_type_name(other)) (\(val_preview(other))) is not valid in a csv row",
+                    "\(val_type_name(xs[i])) (\(val_preview(xs[i]))) is not valid in a csv row",
                 ))
             },
         }
@@ -174,9 +174,9 @@ fn format_tsv(v: Value) -> Result[String, EvalError] {
                     list.append(mut out, list.slice(sb, at, sn))
                 }
             },
-            other => {
+            hjq.Arr(..) | hjq.Obj(..) => {
                 return Error(runtime_err(
-                    "\(val_type_name(other)) (\(val_preview(other))) is not valid in a tsv row",
+                    "\(val_type_name(xs[i])) (\(val_preview(xs[i]))) is not valid in a tsv row",
                 ))
             },
         }
@@ -199,9 +199,9 @@ fn format_sh(v: Value) -> Result[String, EvalError] {
                     Null | Bool(_) | Num(_, _) | Str(_) => {
                         string.push(mut out, format_sh_one(val_tostring(xs[i])))
                     },
-                    other => {
+                    hjq.Arr(..) | hjq.Obj(..) => {
                         return Error(runtime_err(
-                            "\(val_type_name(other)) (\(val_preview(other))) cannot be escaped for shell",
+                            "\(val_type_name(xs[i])) (\(val_preview(xs[i]))) cannot be escaped for shell",
                         ))
                     },
                 }
@@ -209,8 +209,11 @@ fn format_sh(v: Value) -> Result[String, EvalError] {
             Ok(take out)
         },
         Null | Bool(_) | Num(_, _) | Str(_) => Ok(format_sh_one(val_tostring(v))),
-        other => Error(runtime_err(
-            "\(val_type_name(other)) (\(val_preview(other))) cannot be escaped for shell",
+        Arr(..)
+            | Obj(
+                ..,
+            ) => Error(runtime_err(
+            "\(val_type_name(v)) (\(val_preview(v))) cannot be escaped for shell",
         )),
     }
 }

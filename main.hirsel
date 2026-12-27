@@ -233,7 +233,7 @@ fn parse_cli(argv: Args) -> Result[CliConfig, String] {
         // Positional argument: first one is filter unless -f was specified
         let need_filter = match (view cfg.filter_inline, view cfg.filter_file) {
             (None, None) => true,
-            _ => false,
+            (None | Some(..), None | Some(..)) => false,
         }
         if need_filter {
             cfg.filter_inline = Some(take arg)

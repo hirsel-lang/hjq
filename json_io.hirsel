@@ -436,7 +436,7 @@ fn parse_json_number(raw: Bytes, mut at: u64) -> Result[Value, String] {
         } else {
             f64_inf()
         },
-        Error(_) => return Error("Invalid numeric literal"),
+        Error(Empty | Invalid(..)) => return Error("Invalid numeric literal"),
     }
     Ok(Num(nval, decimal_text(s)))
 }
@@ -946,7 +946,7 @@ pub fn format_value(v: Value, opts: FormatOptions) -> String {
         },
         Arr(xs) => 16 + list.len(xs) * 8,
         Obj(o) => 16 + list.len(o.entries) * 16,
-        _ => 24,
+        hjq.Null | hjq.Bool(..) | hjq.Num(..) => 24,
     }
     let mut out = string.with_capacity(capacity)
     write_value(mut out, v, opts, 0, append_string, push_ascii)

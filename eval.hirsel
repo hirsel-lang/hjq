@@ -162,7 +162,12 @@ fn bind_pattern(
                     }
                     Ok(cur_env)
                 },
-                _ => Error(runtime_err("Cannot index \(val_type_name(val)) with number")),
+                hjq.Bool(..)
+                    | hjq.Num(..)
+                    | hjq.Str(..)
+                    | hjq.Obj(
+                        ..,
+                    ) => Error(runtime_err("Cannot index \(val_type_name(val)) with number")),
             }
         },
         PatObj(entries) => {
@@ -176,9 +181,29 @@ fn bind_pattern(
                                 let kv = eval_single(prog, ke, orig_input, cur_env, mut st)?
                                 match kv {
                                     Str(take ks) => take ks,
-                                    other => {
+                                    Null => {
                                         return Error(runtime_err(
-                                            "Cannot use \(val_type_name(other)) as object key in destructuring",
+                                            "Cannot use \(val_type_name(Null)) as object key in destructuring",
+                                        ))
+                                    },
+                                    Bool(b) => {
+                                        return Error(runtime_err(
+                                            "Cannot use \(val_type_name(Bool(b))) as object key in destructuring",
+                                        ))
+                                    },
+                                    Num(x, text) => {
+                                        return Error(runtime_err(
+                                            "Cannot use \(val_type_name(Num(x, clone(text)))) as object key in destructuring",
+                                        ))
+                                    },
+                                    Arr(xs) => {
+                                        return Error(runtime_err(
+                                            "Cannot use \(val_type_name(Arr(rc.share(xs)))) as object key in destructuring",
+                                        ))
+                                    },
+                                    Obj(o) => {
+                                        return Error(runtime_err(
+                                            "Cannot use object as object key in destructuring",
                                         ))
                                     },
                                 }
@@ -212,7 +237,12 @@ fn bind_pattern(
                     }
                     Ok(cur_env)
                 },
-                _ => Error(runtime_err("Cannot index \(val_type_name(val)) with string")),
+                hjq.Bool(..)
+                    | hjq.Num(..)
+                    | hjq.Str(..)
+                    | hjq.Arr(
+                        ..,
+                    ) => Error(runtime_err("Cannot index \(val_type_name(val)) with string")),
             }
         },
         PatAlt(alts) => {
@@ -228,9 +258,9 @@ fn bind_pattern(
                         list.truncate(mut st.vars, saved_vars)
                         last_err = Some(RuntimeErr(take ev))
                     },
-                    Error(take e) => {
+                    Error(HaltErr(code, opt)) => {
                         list.truncate(mut st.vars, saved_vars)
-                        return Error(take e)
+                        return Error(HaltErr(code, opt))
                     },
                 }
             }
@@ -270,7 +300,7 @@ fn eval_bind_rhs(
                         Error(RuntimeErr(take ev)) => {
                             last_err = Some(RuntimeErr(take ev))
                         },
-                        Error(take e) => return Error(take e),
+                        Error(HaltErr(code, opt)) => return Error(HaltErr(code, opt)),
                     }
                 },
                 Error(RuntimeErr(take ev)) => {
@@ -278,10 +308,10 @@ fn eval_bind_rhs(
                     list.truncate(mut st.funcs, saved_funcs)
                     last_err = Some(RuntimeErr(take ev))
                 },
-                Error(take e) => {
+                Error(HaltErr(code, opt)) => {
                     list.truncate(mut st.vars, saved_vars)
                     list.truncate(mut st.funcs, saved_funcs)
-                    return Error(take e)
+                    return Error(HaltErr(code, opt))
                 },
             }
         }
@@ -321,9 +351,65 @@ fn is_static_access(prog: Program, expr_id: u64) -> bool {
                 ELitNum(_, _) => {
                     cur = base
                 },
-                _ => return false,
+                hjq.EIdentity
+                    | hjq.ERecurse
+                    | hjq.ELitNull
+                    | hjq.ELitBool(..)
+                    | hjq.ELitStr(..)
+                    | hjq.EInterp(..)
+                    | hjq.EFormat(..)
+                    | hjq.EVar(..)
+                    | hjq.ELoc(..)
+                    | hjq.EPipe(..)
+                    | hjq.EComma(..)
+                    | hjq.EBind(..)
+                    | hjq.EBin(..)
+                    | hjq.ENeg(..)
+                    | hjq.EAssign(..)
+                    | hjq.EField(..)
+                    | hjq.EIndex(..)
+                    | hjq.ESlice(..)
+                    | hjq.EIter(..)
+                    | hjq.EOpt(..)
+                    | hjq.EArr(..)
+                    | hjq.EObj(..)
+                    | hjq.EIf(..)
+                    | hjq.ETry(..)
+                    | hjq.EReduce(..)
+                    | hjq.EForeach(..)
+                    | hjq.ELabel(..)
+                    | hjq.EBreak(..)
+                    | hjq.EDefs(..)
+                    | hjq.ECall(..) => return false,
             },
-            _ => return false,
+            hjq.ERecurse
+                | hjq.ELitNull
+                | hjq.ELitBool(..)
+                | hjq.ELitNum(..)
+                | hjq.ELitStr(..)
+                | hjq.EInterp(..)
+                | hjq.EFormat(..)
+                | hjq.EVar(..)
+                | hjq.ELoc(..)
+                | hjq.EPipe(..)
+                | hjq.EComma(..)
+                | hjq.EBind(..)
+                | hjq.EBin(..)
+                | hjq.ENeg(..)
+                | hjq.EAssign(..)
+                | hjq.ESlice(..)
+                | hjq.EIter(..)
+                | hjq.EOpt(..)
+                | hjq.EArr(..)
+                | hjq.EObj(..)
+                | hjq.EIf(..)
+                | hjq.ETry(..)
+                | hjq.EReduce(..)
+                | hjq.EForeach(..)
+                | hjq.ELabel(..)
+                | hjq.EBreak(..)
+                | hjq.EDefs(..)
+                | hjq.ECall(..) => return false,
         }
     }
 }
@@ -344,7 +430,7 @@ fn with_static_access(
                         Some(idx) => cb(o.entries[idx].val),
                         None => cb(Null),
                     },
-                    _ => {
+                    hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) | hjq.Arr(..) => {
                         if opt {
                             Ok(None)
                         } else {
@@ -366,7 +452,7 @@ fn with_static_access(
                             Some(idx) => cb(o.entries[idx].val),
                             None => cb(Null),
                         },
-                        _ => {
+                        hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) | hjq.Arr(..) => {
                             if opt {
                                 Ok(None)
                             } else {
@@ -406,7 +492,7 @@ fn with_static_access(
                             }
                         }
                     },
-                    _ => {
+                    hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) | hjq.Obj(..) => {
                         if opt {
                             Ok(None)
                         } else {
@@ -444,7 +530,7 @@ fn with_static_access(
                                 }
                             }
                         },
-                        _ => {
+                        hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) | hjq.Obj(..) => {
                             if opt {
                                 Ok(None)
                             } else {
@@ -457,7 +543,34 @@ fn with_static_access(
                 },
             )
         },
-        _ => Ok(None),
+        hjq.ERecurse
+            | hjq.ELitNull
+            | hjq.ELitBool(..)
+            | hjq.ELitNum(..)
+            | hjq.ELitStr(..)
+            | hjq.EInterp(..)
+            | hjq.EFormat(..)
+            | hjq.EVar(..)
+            | hjq.ELoc(..)
+            | hjq.EPipe(..)
+            | hjq.EComma(..)
+            | hjq.EBind(..)
+            | hjq.EBin(..)
+            | hjq.ENeg(..)
+            | hjq.EAssign(..)
+            | hjq.ESlice(..)
+            | hjq.EIter(..)
+            | hjq.EOpt(..)
+            | hjq.EArr(..)
+            | hjq.EObj(..)
+            | hjq.EIf(..)
+            | hjq.ETry(..)
+            | hjq.EReduce(..)
+            | hjq.EForeach(..)
+            | hjq.ELabel(..)
+            | hjq.EBreak(..)
+            | hjq.EDefs(..)
+            | hjq.ECall(..) => Ok(None),
     }
 }
 
@@ -490,7 +603,34 @@ fn is_direct_access(prog: Program, expr_id: u64) -> bool {
                 }
                 cur = base
             },
-            _ => return false,
+            hjq.ERecurse
+                | hjq.ELitNull
+                | hjq.ELitBool(..)
+                | hjq.ELitNum(..)
+                | hjq.ELitStr(..)
+                | hjq.EInterp(..)
+                | hjq.EFormat(..)
+                | hjq.EVar(..)
+                | hjq.ELoc(..)
+                | hjq.EPipe(..)
+                | hjq.EComma(..)
+                | hjq.EBind(..)
+                | hjq.EBin(..)
+                | hjq.ENeg(..)
+                | hjq.EAssign(..)
+                | hjq.ESlice(..)
+                | hjq.EIter(..)
+                | hjq.EOpt(..)
+                | hjq.EArr(..)
+                | hjq.EObj(..)
+                | hjq.EIf(..)
+                | hjq.ETry(..)
+                | hjq.EReduce(..)
+                | hjq.EForeach(..)
+                | hjq.ELabel(..)
+                | hjq.EBreak(..)
+                | hjq.EDefs(..)
+                | hjq.ECall(..) => return false,
         }
     }
 }
@@ -505,7 +645,7 @@ fn with_index_borrow(
     match view bv {
         Null => match view idx_v {
             Str(_) | Num(_, _) => return cb(mut st, Null),
-            _ => {},
+            hjq.Null | hjq.Bool(..) | hjq.Arr(..) | hjq.Obj(..) => {},
         },
         Obj(o) => {
             if let Str(k) = view idx_v {
@@ -535,7 +675,7 @@ fn with_index_borrow(
                 return cb(mut st, xs[ui])
             }
         },
-        _ => {},
+        hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) => {},
     }
     match val_index_dynamic(bv, idx_v) {
         Ok(take fv) => cb(mut st, fv),
@@ -567,7 +707,7 @@ fn with_direct_access(
                         Some(idx) => cb(mut st, o.entries[idx].val),
                         None => cb(mut st, Null),
                     },
-                    _ => {
+                    hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) | hjq.Arr(..) => {
                         if opt {
                             Ok(FlowNext)
                         } else {
@@ -591,7 +731,7 @@ fn with_direct_access(
                             Some(idx) => cb(mut st, o.entries[idx].val),
                             None => cb(mut st, Null),
                         },
-                        _ => {
+                        hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) | hjq.Arr(..) => {
                             if opt {
                                 Ok(FlowNext)
                             } else {
@@ -629,7 +769,7 @@ fn with_direct_access(
                                 }
                             }
                         },
-                        _ => {
+                        hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) | hjq.Obj(..) => {
                             if opt {
                                 Ok(FlowNext)
                             } else {
@@ -669,7 +809,7 @@ fn with_direct_access(
                                     }
                                 }
                             },
-                            _ => {
+                            hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) | hjq.Obj(..) => {
                                 if opt {
                                     Ok(FlowNext)
                                 } else {
@@ -690,7 +830,12 @@ fn with_direct_access(
                             Some(idx) => cb(mut st, o.entries[idx].val),
                             None => cb(mut st, Null),
                         },
-                        _ => with_index_borrow(input, Str(clone(k)), opt, mut st, cb),
+                        hjq.Bool(..)
+                            | hjq.Num(..)
+                            | hjq.Str(..)
+                            | hjq.Arr(
+                                ..,
+                            ) => with_index_borrow(input, Str(clone(k)), opt, mut st, cb),
                     }
                 }
                 with_direct_access(
@@ -706,12 +851,45 @@ fn with_direct_access(
                                 Some(idx) => cb(mut st, o.entries[idx].val),
                                 None => cb(mut st, Null),
                             },
-                            _ => with_index_borrow(bv, Str(clone(k)), opt, mut st, cb),
+                            hjq.Bool(..)
+                                | hjq.Num(..)
+                                | hjq.Str(..)
+                                | hjq.Arr(
+                                    ..,
+                                ) => with_index_borrow(bv, Str(clone(k)), opt, mut st, cb),
                         }
                     },
                 )
             },
-            _ => {
+            hjq.EIdentity
+                | hjq.ERecurse
+                | hjq.ELitNull
+                | hjq.ELitBool(..)
+                | hjq.EInterp(..)
+                | hjq.EFormat(..)
+                | hjq.EVar(..)
+                | hjq.ELoc(..)
+                | hjq.EPipe(..)
+                | hjq.EComma(..)
+                | hjq.EBind(..)
+                | hjq.EBin(..)
+                | hjq.ENeg(..)
+                | hjq.EAssign(..)
+                | hjq.EField(..)
+                | hjq.EIndex(..)
+                | hjq.ESlice(..)
+                | hjq.EIter(..)
+                | hjq.EOpt(..)
+                | hjq.EArr(..)
+                | hjq.EObj(..)
+                | hjq.EIf(..)
+                | hjq.ETry(..)
+                | hjq.EReduce(..)
+                | hjq.EForeach(..)
+                | hjq.ELabel(..)
+                | hjq.EBreak(..)
+                | hjq.EDefs(..)
+                | hjq.ECall(..) => {
                 let Some(take iv) = eval_single_opt(prog, idx_e, input, env, mut st)? else {
                     if let EIdentity = view prog.exprs[base] {
                         return Ok(FlowNext)
@@ -742,7 +920,34 @@ fn with_direct_access(
                 )
             },
         },
-        _ => Ok(FlowNext),
+        hjq.ERecurse
+            | hjq.ELitNull
+            | hjq.ELitBool(..)
+            | hjq.ELitNum(..)
+            | hjq.ELitStr(..)
+            | hjq.EInterp(..)
+            | hjq.EFormat(..)
+            | hjq.EVar(..)
+            | hjq.ELoc(..)
+            | hjq.EPipe(..)
+            | hjq.EComma(..)
+            | hjq.EBind(..)
+            | hjq.EBin(..)
+            | hjq.ENeg(..)
+            | hjq.EAssign(..)
+            | hjq.ESlice(..)
+            | hjq.EIter(..)
+            | hjq.EOpt(..)
+            | hjq.EArr(..)
+            | hjq.EObj(..)
+            | hjq.EIf(..)
+            | hjq.ETry(..)
+            | hjq.EReduce(..)
+            | hjq.EForeach(..)
+            | hjq.ELabel(..)
+            | hjq.EBreak(..)
+            | hjq.EDefs(..)
+            | hjq.ECall(..) => Ok(FlowNext),
     }
 }
 
@@ -821,7 +1026,28 @@ fn eval_single_opt(
                 return Ok(take found)
             }
         },
-        _ => {},
+        hjq.ERecurse
+            | hjq.EInterp(..)
+            | hjq.EFormat(..)
+            | hjq.ELoc(..)
+            | hjq.EPipe(..)
+            | hjq.EComma(..)
+            | hjq.EBind(..)
+            | hjq.ENeg(..)
+            | hjq.EAssign(..)
+            | hjq.ESlice(..)
+            | hjq.EIter(..)
+            | hjq.EOpt(..)
+            | hjq.EArr(..)
+            | hjq.EObj(..)
+            | hjq.EIf(..)
+            | hjq.ETry(..)
+            | hjq.EReduce(..)
+            | hjq.EForeach(..)
+            | hjq.ELabel(..)
+            | hjq.EBreak(..)
+            | hjq.EDefs(..)
+            | hjq.ECall(..) => {},
     }
     let mut found: Option[Value] = None
     let _ = eval_expr(
@@ -901,7 +1127,7 @@ fn eval_recurse_val(
             }
             Ok(FlowNext)
         },
-        _ => Ok(FlowNext),
+        hjq.Null | hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) => Ok(FlowNext),
     }
 }
 
@@ -1246,7 +1472,7 @@ fn push_recurse_paths_direct(v: Value, mut path: List[Value], mut out: List[List
                 list.truncate(mut path, saved)
             }
         },
-        _ => {},
+        hjq.Null | hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) => {},
     }
 }
 
@@ -1298,7 +1524,7 @@ fn walk_seg_chain_into(
                     walk_seg_chain_into(prog, segs, idx + 1, Null, take p, mut out)
                 }
             },
-            _ => {
+            hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) | hjq.Arr(..) => {
                 if opt {
                     Ok(())
                 } else {
@@ -1359,7 +1585,7 @@ fn walk_seg_chain_into(
                         walk_seg_chain_into(prog, segs, idx + 1, Null, take p, mut out)
                     }
                 },
-                _ => {
+                hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) | hjq.Obj(..) => {
                     if opt {
                         Ok(())
                     } else {
@@ -1400,7 +1626,7 @@ fn walk_seg_chain_into(
                         walk_seg_chain_into(prog, segs, idx + 1, Null, take p, mut out)
                     }
                 },
-                _ => {
+                hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) | hjq.Arr(..) => {
                     if opt {
                         Ok(())
                     } else {
@@ -1408,9 +1634,65 @@ fn walk_seg_chain_into(
                     }
                 },
             },
-            _ => Ok(()),
+            hjq.EIdentity
+                | hjq.ERecurse
+                | hjq.ELitNull
+                | hjq.ELitBool(..)
+                | hjq.EInterp(..)
+                | hjq.EFormat(..)
+                | hjq.EVar(..)
+                | hjq.ELoc(..)
+                | hjq.EPipe(..)
+                | hjq.EComma(..)
+                | hjq.EBind(..)
+                | hjq.EBin(..)
+                | hjq.ENeg(..)
+                | hjq.EAssign(..)
+                | hjq.EField(..)
+                | hjq.EIndex(..)
+                | hjq.ESlice(..)
+                | hjq.EIter(..)
+                | hjq.EOpt(..)
+                | hjq.EArr(..)
+                | hjq.EObj(..)
+                | hjq.EIf(..)
+                | hjq.ETry(..)
+                | hjq.EReduce(..)
+                | hjq.EForeach(..)
+                | hjq.ELabel(..)
+                | hjq.EBreak(..)
+                | hjq.EDefs(..)
+                | hjq.ECall(..) => Ok(()),
         },
-        _ => Ok(()),
+        hjq.EIdentity
+            | hjq.ERecurse
+            | hjq.ELitNull
+            | hjq.ELitBool(..)
+            | hjq.ELitNum(..)
+            | hjq.ELitStr(..)
+            | hjq.EInterp(..)
+            | hjq.EFormat(..)
+            | hjq.EVar(..)
+            | hjq.ELoc(..)
+            | hjq.EPipe(..)
+            | hjq.EComma(..)
+            | hjq.EBind(..)
+            | hjq.EBin(..)
+            | hjq.ENeg(..)
+            | hjq.EAssign(..)
+            | hjq.ESlice(..)
+            | hjq.EIter(..)
+            | hjq.EOpt(..)
+            | hjq.EArr(..)
+            | hjq.EObj(..)
+            | hjq.EIf(..)
+            | hjq.ETry(..)
+            | hjq.EReduce(..)
+            | hjq.EForeach(..)
+            | hjq.ELabel(..)
+            | hjq.EBreak(..)
+            | hjq.EDefs(..)
+            | hjq.ECall(..) => Ok(()),
     }
 }
 
@@ -1442,7 +1724,7 @@ fn eval_static_single_path(
                         list.push(mut path, Str(clone(key)))
                         cb(Null, mut path)
                     },
-                    _ => {
+                    hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) | hjq.Arr(..) => {
                         if opt {
                             Ok(())
                         } else {
@@ -1476,7 +1758,7 @@ fn eval_static_single_path(
                             list.push(mut path, Str(clone(key)))
                             cb(Null, mut path)
                         },
-                        _ => {
+                        hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) | hjq.Arr(..) => {
                             if opt {
                                 Ok(())
                             } else {
@@ -1489,7 +1771,35 @@ fn eval_static_single_path(
                 },
             )
         },
-        _ => Ok(()),
+        hjq.ERecurse
+            | hjq.ELitNull
+            | hjq.ELitBool(..)
+            | hjq.ELitNum(..)
+            | hjq.ELitStr(..)
+            | hjq.EInterp(..)
+            | hjq.EFormat(..)
+            | hjq.EVar(..)
+            | hjq.ELoc(..)
+            | hjq.EPipe(..)
+            | hjq.EComma(..)
+            | hjq.EBind(..)
+            | hjq.EBin(..)
+            | hjq.ENeg(..)
+            | hjq.EAssign(..)
+            | hjq.EIndex(..)
+            | hjq.ESlice(..)
+            | hjq.EIter(..)
+            | hjq.EOpt(..)
+            | hjq.EArr(..)
+            | hjq.EObj(..)
+            | hjq.EIf(..)
+            | hjq.ETry(..)
+            | hjq.EReduce(..)
+            | hjq.EForeach(..)
+            | hjq.ELabel(..)
+            | hjq.EBreak(..)
+            | hjq.EDefs(..)
+            | hjq.ECall(..) => Ok(()),
     }
 }
 
@@ -1503,7 +1813,35 @@ fn static_field_chain_depth(prog: Program, expr_id: u64) -> Option[u64] {
                 depth += 1
                 cur = base
             },
-            _ => return None,
+            hjq.ERecurse
+                | hjq.ELitNull
+                | hjq.ELitBool(..)
+                | hjq.ELitNum(..)
+                | hjq.ELitStr(..)
+                | hjq.EInterp(..)
+                | hjq.EFormat(..)
+                | hjq.EVar(..)
+                | hjq.ELoc(..)
+                | hjq.EPipe(..)
+                | hjq.EComma(..)
+                | hjq.EBind(..)
+                | hjq.EBin(..)
+                | hjq.ENeg(..)
+                | hjq.EAssign(..)
+                | hjq.EIndex(..)
+                | hjq.ESlice(..)
+                | hjq.EIter(..)
+                | hjq.EOpt(..)
+                | hjq.EArr(..)
+                | hjq.EObj(..)
+                | hjq.EIf(..)
+                | hjq.ETry(..)
+                | hjq.EReduce(..)
+                | hjq.EForeach(..)
+                | hjq.ELabel(..)
+                | hjq.EBreak(..)
+                | hjq.EDefs(..)
+                | hjq.ECall(..) => return None,
         }
     }
 }
@@ -1525,7 +1863,34 @@ fn single_path_depth(prog: Program, expr_id: u64) -> Option[u64] {
                 depth += 1
                 cur = base
             },
-            _ => return None,
+            hjq.ERecurse
+                | hjq.ELitNull
+                | hjq.ELitBool(..)
+                | hjq.ELitNum(..)
+                | hjq.ELitStr(..)
+                | hjq.EInterp(..)
+                | hjq.EFormat(..)
+                | hjq.EVar(..)
+                | hjq.ELoc(..)
+                | hjq.EPipe(..)
+                | hjq.EComma(..)
+                | hjq.EBind(..)
+                | hjq.EBin(..)
+                | hjq.ENeg(..)
+                | hjq.EAssign(..)
+                | hjq.ESlice(..)
+                | hjq.EIter(..)
+                | hjq.EOpt(..)
+                | hjq.EArr(..)
+                | hjq.EObj(..)
+                | hjq.EIf(..)
+                | hjq.ETry(..)
+                | hjq.EReduce(..)
+                | hjq.EForeach(..)
+                | hjq.ELabel(..)
+                | hjq.EBreak(..)
+                | hjq.EDefs(..)
+                | hjq.ECall(..) => return None,
         }
     }
 }
@@ -1577,7 +1942,7 @@ pub fn eval_paths_collect(
                         list.push(mut out, take segs)
                         Ok(take out)
                     },
-                    _ => {
+                    hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) | hjq.Arr(..) => {
                         if opt {
                             Ok(list.new())
                         } else {
@@ -1606,7 +1971,34 @@ pub fn eval_paths_collect(
                 return Ok(take out)
             }
         },
-        _ => {},
+        hjq.ELitNull
+            | hjq.ELitBool(..)
+            | hjq.ELitNum(..)
+            | hjq.ELitStr(..)
+            | hjq.EInterp(..)
+            | hjq.EFormat(..)
+            | hjq.EVar(..)
+            | hjq.ELoc(..)
+            | hjq.EPipe(..)
+            | hjq.EComma(..)
+            | hjq.EBind(..)
+            | hjq.EBin(..)
+            | hjq.ENeg(..)
+            | hjq.EAssign(..)
+            | hjq.EIndex(..)
+            | hjq.ESlice(..)
+            | hjq.EIter(..)
+            | hjq.EOpt(..)
+            | hjq.EArr(..)
+            | hjq.EObj(..)
+            | hjq.EIf(..)
+            | hjq.ETry(..)
+            | hjq.EReduce(..)
+            | hjq.EForeach(..)
+            | hjq.ELabel(..)
+            | hjq.EBreak(..)
+            | hjq.EDefs(..)
+            | hjq.ECall(..) => {},
     }
     let mut segs_rev: List[u64] = list.new()
     let mut root_id = expr_id
@@ -1621,9 +2013,65 @@ pub fn eval_paths_collect(
                     list.push(mut segs_rev, root_id)
                     root_id = base
                 },
-                _ => break,
+                hjq.EIdentity
+                    | hjq.ERecurse
+                    | hjq.ELitNull
+                    | hjq.ELitBool(..)
+                    | hjq.EInterp(..)
+                    | hjq.EFormat(..)
+                    | hjq.EVar(..)
+                    | hjq.ELoc(..)
+                    | hjq.EPipe(..)
+                    | hjq.EComma(..)
+                    | hjq.EBind(..)
+                    | hjq.EBin(..)
+                    | hjq.ENeg(..)
+                    | hjq.EAssign(..)
+                    | hjq.EField(..)
+                    | hjq.EIndex(..)
+                    | hjq.ESlice(..)
+                    | hjq.EIter(..)
+                    | hjq.EOpt(..)
+                    | hjq.EArr(..)
+                    | hjq.EObj(..)
+                    | hjq.EIf(..)
+                    | hjq.ETry(..)
+                    | hjq.EReduce(..)
+                    | hjq.EForeach(..)
+                    | hjq.ELabel(..)
+                    | hjq.EBreak(..)
+                    | hjq.EDefs(..)
+                    | hjq.ECall(..) => break,
             },
-            _ => break,
+            hjq.EIdentity
+                | hjq.ERecurse
+                | hjq.ELitNull
+                | hjq.ELitBool(..)
+                | hjq.ELitNum(..)
+                | hjq.ELitStr(..)
+                | hjq.EInterp(..)
+                | hjq.EFormat(..)
+                | hjq.EVar(..)
+                | hjq.ELoc(..)
+                | hjq.EPipe(..)
+                | hjq.EComma(..)
+                | hjq.EBind(..)
+                | hjq.EBin(..)
+                | hjq.ENeg(..)
+                | hjq.EAssign(..)
+                | hjq.ESlice(..)
+                | hjq.EIter(..)
+                | hjq.EOpt(..)
+                | hjq.EArr(..)
+                | hjq.EObj(..)
+                | hjq.EIf(..)
+                | hjq.ETry(..)
+                | hjq.EReduce(..)
+                | hjq.EForeach(..)
+                | hjq.ELabel(..)
+                | hjq.EBreak(..)
+                | hjq.EDefs(..)
+                | hjq.ECall(..) => break,
         }
     }
     let seg_n = list.len(segs_rev)
@@ -1669,7 +2117,7 @@ pub fn eval_paths_collect(
                             }
                             Ok(take out)
                         },
-                        _ => {
+                        hjq.Null | hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) => {
                             if iter_opt {
                                 Ok(list.new())
                             } else {
@@ -1681,7 +2129,35 @@ pub fn eval_paths_collect(
                     }
                 }
             },
-            _ => {},
+            hjq.ERecurse
+                | hjq.ELitNull
+                | hjq.ELitBool(..)
+                | hjq.ELitNum(..)
+                | hjq.ELitStr(..)
+                | hjq.EInterp(..)
+                | hjq.EFormat(..)
+                | hjq.EVar(..)
+                | hjq.ELoc(..)
+                | hjq.EPipe(..)
+                | hjq.EComma(..)
+                | hjq.EBind(..)
+                | hjq.EBin(..)
+                | hjq.ENeg(..)
+                | hjq.EAssign(..)
+                | hjq.EField(..)
+                | hjq.EIndex(..)
+                | hjq.ESlice(..)
+                | hjq.EOpt(..)
+                | hjq.EArr(..)
+                | hjq.EObj(..)
+                | hjq.EIf(..)
+                | hjq.ETry(..)
+                | hjq.EReduce(..)
+                | hjq.EForeach(..)
+                | hjq.ELabel(..)
+                | hjq.EBreak(..)
+                | hjq.EDefs(..)
+                | hjq.ECall(..) => {},
         }
     }
     if let Some(depth) = single_path_depth(prog, expr_id) {
@@ -1766,7 +2242,7 @@ fn walk_recurse_paths(
                 res?
             }
         },
-        _ => {},
+        hjq.Null | hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) => {},
     }
     Ok(())
 }
@@ -1827,7 +2303,7 @@ fn with_getpath_from(
                 let sliced = val_slice(array(val_clone_list(xs)), sv, ev)?
                 return with_getpath_from(sliced, path, start + 1, cb)
             },
-            _ => {},
+            hjq.Null | hjq.Bool(..) | hjq.Str(..) | hjq.Arr(..) => {},
         },
         Str(s) => {
             if let Obj(so) = view path[start] {
@@ -1843,7 +2319,7 @@ fn with_getpath_from(
                 return with_getpath_from(sliced, path, start + 1, cb)
             }
         },
-        _ => {},
+        hjq.Bool(..) | hjq.Num(..) => {},
     }
     Error(runtime_err("Cannot index \(val_type_name(root)) with \(val_type_name(path[start]))"))
 }
@@ -1884,7 +2360,7 @@ fn emit_field_path(
             truncate_path(mut path, saved)
             res
         },
-        _ => {
+        hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) | hjq.Arr(..) => {
             if !opt {
                 Error(runtime_err(
                     "Cannot index \(val_type_name(bval)) with string (\(val_preview(Str(clone(key)))))",
@@ -1940,7 +2416,7 @@ fn emit_index_one_path(
                 truncate_path(mut path, saved)
                 return res
             },
-            _ => {},
+            hjq.Null | hjq.Bool(..) | hjq.Arr(..) | hjq.Obj(..) => {},
         },
         Arr(xs) => {
             if let Num(x, _) = view idx_v {
@@ -1975,7 +2451,7 @@ fn emit_index_one_path(
                 return res
             }
         },
-        _ => {},
+        hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) => {},
     }
     if !opt {
         Error(runtime_err("Cannot index \(val_type_name(bval)) with \(val_type_name(idx_v))"))
@@ -2058,7 +2534,7 @@ fn emit_slice_path(
             truncate_path(mut path, saved)
             res
         },
-        _ => {
+        hjq.Bool(..) | hjq.Num(..) | hjq.Obj(..) => {
             if !opt {
                 Error(runtime_err("Cannot slice \(val_type_name(bval))"))
             } else {
@@ -2100,7 +2576,7 @@ fn emit_iter_path(
             }
             Ok(())
         },
-        _ => {
+        hjq.Null | hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) => {
             if !opt {
                 Error(runtime_err(
                     "Cannot iterate over \(val_type_name(bval)) (\(val_preview(bval)))",
@@ -2334,7 +2810,35 @@ fn eval_paths_walk(
                         },
                     )
                 },
-                _ => {},
+                hjq.EIdentity
+                    | hjq.ERecurse
+                    | hjq.ELitNull
+                    | hjq.ELitBool(..)
+                    | hjq.EInterp(..)
+                    | hjq.EFormat(..)
+                    | hjq.EVar(..)
+                    | hjq.ELoc(..)
+                    | hjq.EPipe(..)
+                    | hjq.EComma(..)
+                    | hjq.EBind(..)
+                    | hjq.EBin(..)
+                    | hjq.ENeg(..)
+                    | hjq.EAssign(..)
+                    | hjq.EField(..)
+                    | hjq.EIndex(..)
+                    | hjq.ESlice(..)
+                    | hjq.EIter(..)
+                    | hjq.EOpt(..)
+                    | hjq.EArr(..)
+                    | hjq.EObj(..)
+                    | hjq.EIf(..)
+                    | hjq.ETry(..)
+                    | hjq.EReduce(..)
+                    | hjq.EForeach(..)
+                    | hjq.ELabel(..)
+                    | hjq.EBreak(..)
+                    | hjq.EDefs(..)
+                    | hjq.ECall(..) => {},
             }
             if prog.single[idx_e] {
                 if let EIdentity = view prog.exprs[base] {
@@ -2679,7 +3183,7 @@ fn eval_paths_walk(
             match take res {
                 Ok(()) => Ok(()),
                 Error(RuntimeErr(_)) => Ok(()),
-                Error(take e) => Error(take e),
+                Error(HaltErr(code, opt)) => Error(HaltErr(code, opt)),
             }
         },
         ETry(inner, handler) => {
@@ -2740,7 +3244,7 @@ fn eval_paths_walk(
                     },
                     None => Ok(()),
                 },
-                Error(take e) => Error(take e),
+                Error(HaltErr(code, opt)) => Error(HaltErr(code, opt)),
             }
         },
         EIf(cond, then_br, elifs, else_br) => {
@@ -3013,7 +3517,13 @@ fn eval_paths_walk(
                         }
                         Ok(())
                     },
-                    _ => Error(runtime_err("Cannot index \(val_type_name(cur)) with number")),
+                    Null
+                        | Bool(..)
+                        | Num(..)
+                        | Str(..)
+                        | Obj(
+                            ..,
+                        ) => Error(runtime_err("Cannot index \(val_type_name(cur)) with number")),
                 }
             } else if name == "last" && arity == 0 {
                 match cur {
@@ -3030,7 +3540,13 @@ fn eval_paths_walk(
                         truncate_path(mut path, saved)
                         res
                     },
-                    _ => Error(runtime_err("Cannot index \(val_type_name(cur)) with number")),
+                    Null
+                        | Bool(..)
+                        | Num(..)
+                        | Str(..)
+                        | Obj(
+                            ..,
+                        ) => Error(runtime_err("Cannot index \(val_type_name(cur)) with number")),
                 }
             } else if name == "nth" && arity == 1 {
                 let ns = eval_collect(prog, args[0], cur, env, mut st)?
@@ -3108,12 +3624,12 @@ fn eval_paths_walk(
             } else if name == "scalars" && arity == 0 {
                 match cur {
                     Arr(_) | Obj(_) => Ok(()),
-                    _ => emit(cur, None, mut path, mut st),
+                    Null | Bool(..) | Num(..) | Str(..) => emit(cur, None, mut path, mut st),
                 }
             } else if name == "iterables" && arity == 0 {
                 match cur {
                     Arr(_) | Obj(_) => emit(cur, None, mut path, mut st),
-                    _ => Ok(()),
+                    Null | Bool(..) | Num(..) | Str(..) => Ok(()),
                 }
             } else if name == "recurse" && arity == 0 {
                 walk_recurse_paths(cur, mut path, mut st, emit)
@@ -3121,7 +3637,23 @@ fn eval_paths_walk(
                 Error(runtime_err("Invalid path expression near call to \(name)/\(arity)"))
             }
         },
-        _ => Error(runtime_err("Invalid path expression")),
+        ELitNull
+            | ELitBool(..)
+            | ELitNum(..)
+            | ELitStr(..)
+            | EInterp(..)
+            | EFormat(..)
+            | EVar(..)
+            | EBin(..)
+            | ENeg(..)
+            | EAssign(..)
+            | EArr(..)
+            | EObj(..)
+            | EReduce(..)
+            | EForeach(..)
+            | ELabel(..)
+            | EBreak(..)
+            | ELoc(..) => Error(runtime_err("Invalid path expression")),
     }
 }
 
@@ -3249,13 +3781,13 @@ fn eval_assign_owned(
             }
             Ok(FlowNext)
         },
-        _ => {
+        hjq.AssignSub | hjq.AssignMul | hjq.AssignDiv | hjq.AssignMod | hjq.AssignAlt => {
             let bin = match op {
                 AssignSub => OpSub,
                 AssignMul => OpMul,
                 AssignDiv => OpDiv,
                 AssignMod => OpMod,
-                _ => OpAlt,
+                hjq.AssignSet | hjq.AssignUpdate | hjq.AssignAdd | hjq.AssignAlt => OpAlt,
             }
             if prog.single[rhs] {
                 let Some(take rv) = eval_single_opt(prog, rhs, input, env, mut st)? else {
@@ -3351,17 +3883,108 @@ fn can_own_input(prog: Program, expr_id: u64) -> bool {
         EAssign(_, _, _) => true,
         EBin(OpAdd, lhs, _) => match view prog.exprs[lhs] {
             EIdentity => true,
-            _ => false,
+            hjq.ERecurse
+                | hjq.ELitNull
+                | hjq.ELitBool(..)
+                | hjq.ELitNum(..)
+                | hjq.ELitStr(..)
+                | hjq.EInterp(..)
+                | hjq.EFormat(..)
+                | hjq.EVar(..)
+                | hjq.ELoc(..)
+                | hjq.EPipe(..)
+                | hjq.EComma(..)
+                | hjq.EBind(..)
+                | hjq.EBin(..)
+                | hjq.ENeg(..)
+                | hjq.EAssign(..)
+                | hjq.EField(..)
+                | hjq.EIndex(..)
+                | hjq.ESlice(..)
+                | hjq.EIter(..)
+                | hjq.EOpt(..)
+                | hjq.EArr(..)
+                | hjq.EObj(..)
+                | hjq.EIf(..)
+                | hjq.ETry(..)
+                | hjq.EReduce(..)
+                | hjq.EForeach(..)
+                | hjq.ELabel(..)
+                | hjq.EBreak(..)
+                | hjq.EDefs(..)
+                | hjq.ECall(..) => false,
         },
         EArr(Some(inner)) => match view prog.exprs[inner] {
             EIdentity => true,
-            _ => false,
+            hjq.ERecurse
+                | hjq.ELitNull
+                | hjq.ELitBool(..)
+                | hjq.ELitNum(..)
+                | hjq.ELitStr(..)
+                | hjq.EInterp(..)
+                | hjq.EFormat(..)
+                | hjq.EVar(..)
+                | hjq.ELoc(..)
+                | hjq.EPipe(..)
+                | hjq.EComma(..)
+                | hjq.EBind(..)
+                | hjq.EBin(..)
+                | hjq.ENeg(..)
+                | hjq.EAssign(..)
+                | hjq.EField(..)
+                | hjq.EIndex(..)
+                | hjq.ESlice(..)
+                | hjq.EIter(..)
+                | hjq.EOpt(..)
+                | hjq.EArr(..)
+                | hjq.EObj(..)
+                | hjq.EIf(..)
+                | hjq.ETry(..)
+                | hjq.EReduce(..)
+                | hjq.EForeach(..)
+                | hjq.ELabel(..)
+                | hjq.EBreak(..)
+                | hjq.EDefs(..)
+                | hjq.ECall(..) => false,
         },
         EObj(pairs) => {
             if list.len(pairs) == 1 {
                 match (view pairs[0].key, view prog.exprs[pairs[0].val]) {
                     (KeyLit(_), EIdentity) => true,
-                    _ => false,
+                    (
+                        hjq.KeyLit(..) | hjq.KeyExpr(..),
+                        hjq.EIdentity
+                            | hjq.ERecurse
+                            | hjq.ELitNull
+                            | hjq.ELitBool(..)
+                            | hjq.ELitNum(..)
+                            | hjq.ELitStr(..)
+                            | hjq.EInterp(..)
+                            | hjq.EFormat(..)
+                            | hjq.EVar(..)
+                            | hjq.ELoc(..)
+                            | hjq.EPipe(..)
+                            | hjq.EComma(..)
+                            | hjq.EBind(..)
+                            | hjq.EBin(..)
+                            | hjq.ENeg(..)
+                            | hjq.EAssign(..)
+                            | hjq.EField(..)
+                            | hjq.EIndex(..)
+                            | hjq.ESlice(..)
+                            | hjq.EIter(..)
+                            | hjq.EOpt(..)
+                            | hjq.EArr(..)
+                            | hjq.EObj(..)
+                            | hjq.EIf(..)
+                            | hjq.ETry(..)
+                            | hjq.EReduce(..)
+                            | hjq.EForeach(..)
+                            | hjq.ELabel(..)
+                            | hjq.EBreak(..)
+                            | hjq.EDefs(..)
+                            | hjq.ECall(..)
+                    ) => false,
                 }
             } else {
                 false
@@ -3369,7 +3992,54 @@ fn can_own_input(prog: Program, expr_id: u64) -> bool {
         },
         EDefs(_, body) => can_own_input(prog, body),
         ELabel(_, body) => can_own_input(prog, body),
-        _ => false,
+        hjq.EIdentity
+            | hjq.ERecurse
+            | hjq.ELitNull
+            | hjq.ELitBool(..)
+            | hjq.ELitNum(..)
+            | hjq.ELitStr(..)
+            | hjq.EInterp(..)
+            | hjq.EFormat(..)
+            | hjq.EVar(..)
+            | hjq.ELoc(..)
+            | hjq.EPipe(..)
+            | hjq.EComma(..)
+            | hjq.EBind(..)
+            | hjq.EBin(
+                hjq.OpAdd
+                    | hjq.OpSub
+                    | hjq.OpMul
+                    | hjq.OpDiv
+                    | hjq.OpMod
+                    | hjq.OpEq
+                    | hjq.OpNe
+                    | hjq.OpLt
+                    | hjq.OpLe
+                    | hjq.OpGt
+                    | hjq.OpGe
+                    | hjq.OpAnd
+                    | hjq.OpOr
+                    | hjq.OpAlt,
+                _,
+                _,
+            )
+            | hjq.ENeg(..)
+            | hjq.EAssign(..)
+            | hjq.EField(..)
+            | hjq.EIndex(..)
+            | hjq.ESlice(..)
+            | hjq.EIter(..)
+            | hjq.EOpt(..)
+            | hjq.EArr(None | Some(..))
+            | hjq.EObj(..)
+            | hjq.EIf(..)
+            | hjq.ETry(..)
+            | hjq.EReduce(..)
+            | hjq.EForeach(..)
+            | hjq.ELabel(..)
+            | hjq.EBreak(..)
+            | hjq.EDefs(..)
+            | hjq.ECall(..) => false,
     }
 }
 
@@ -3465,7 +4135,8 @@ pub fn eval_expr_owned(
                         Ok(FlowBreak(clone(bname)))
                     }
                 },
-                other => Ok(take other),
+                FlowNext => Ok(FlowNext),
+                FlowHalt(code) => Ok(FlowHalt(code)),
             }
         },
         EDefs(defs, body) => {
@@ -3489,7 +4160,43 @@ pub fn eval_expr_owned(
             list.truncate(mut st.vars, saved_vars)
             res
         },
-        _ => eval_expr(prog, expr_id, input, env, mut st, emit),
+        EBin(OpSub, lhs, rhs)
+            | EBin(OpMul, lhs, rhs)
+            | EBin(OpDiv, lhs, rhs)
+            | EBin(OpMod, lhs, rhs)
+            | EBin(OpEq, lhs, rhs)
+            | EBin(OpNe, lhs, rhs)
+            | EBin(OpLt, lhs, rhs)
+            | EBin(OpLe, lhs, rhs)
+            | EBin(OpGt, lhs, rhs)
+            | EBin(OpGe, lhs, rhs)
+            | EBin(OpAnd, lhs, rhs)
+            | EBin(OpOr, lhs, rhs)
+            | EBin(OpAlt, lhs, rhs) => eval_expr(prog, expr_id, input, env, mut st, emit),
+        EArr(None) => eval_expr(prog, expr_id, input, env, mut st, emit),
+        ERecurse
+            | ELitNull
+            | ELitBool(..)
+            | ELitNum(..)
+            | ELitStr(..)
+            | EInterp(..)
+            | EFormat(..)
+            | EVar(..)
+            | ELoc(..)
+            | EComma(..)
+            | EBind(..)
+            | ENeg(..)
+            | EField(..)
+            | EIndex(..)
+            | ESlice(..)
+            | EIter(..)
+            | EOpt(..)
+            | EIf(..)
+            | ETry(..)
+            | EReduce(..)
+            | EForeach(..)
+            | EBreak(..)
+            | ECall(..) => eval_expr(prog, expr_id, input, env, mut st, emit),
     }
 }
 
@@ -3665,7 +4372,8 @@ fn eval_expr_loop(
                 let mut restored = take alt
                 cur_owned = replace(mut restored.owned, None)
             },
-            StepDone(take fl) => return Ok(take fl),
+            StepDone(FlowBreak(name)) => return Ok(FlowBreak(name)),
+            StepDone(FlowHalt(code)) => return Ok(FlowHalt(code)),
             StepJump(next_expr, next_env, take next_in) => {
                 cur_expr = next_expr
                 cur_env = next_env
@@ -3834,7 +4542,17 @@ fn eval_expr_step(
                     Ok(StepDone(FlowNext))
                 }
             },
-            _ => {
+            hjq.OpAdd
+                | hjq.OpSub
+                | hjq.OpMul
+                | hjq.OpDiv
+                | hjq.OpMod
+                | hjq.OpEq
+                | hjq.OpNe
+                | hjq.OpLt
+                | hjq.OpLe
+                | hjq.OpGt
+                | hjq.OpGe => {
                 if prog.single[expr_id] {
                     let Some(take v) = eval_single_opt(prog, expr_id, input, env, mut st)? else {
                         return Ok(StepDone(FlowNext))
@@ -4214,7 +4932,7 @@ fn eval_expr_step(
                         }
                         Ok(StepDone(FlowNext))
                     },
-                    _ => {
+                    hjq.Null | hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) => {
                         if opt {
                             Ok(StepDone(FlowNext))
                         } else {
@@ -4252,7 +4970,7 @@ fn eval_expr_step(
                                 }
                                 Ok(FlowNext)
                             },
-                            _ => {
+                            hjq.Null | hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) => {
                                 if opt {
                                     Ok(FlowNext)
                                 } else {
@@ -4292,7 +5010,7 @@ fn eval_expr_step(
                             }
                             Ok(FlowNext)
                         },
-                        _ => {
+                        hjq.Null | hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) => {
                             if opt {
                                 Ok(FlowNext)
                             } else {
@@ -4310,7 +5028,7 @@ fn eval_expr_step(
             match eval_expr(prog, inner, input, env, mut st, emit) {
                 Ok(fl) => Ok(StepDone(take fl)),
                 Error(RuntimeErr(_)) => Ok(StepDone(FlowNext)),
-                Error(take e) => Error(take e),
+                Error(HaltErr(code, opt)) => Error(HaltErr(code, opt)),
             }
         },
         EArr(opt_inner) => match opt_inner {
@@ -4409,7 +5127,7 @@ fn eval_expr_step(
                     Some(h) => Ok(StepJump(h, env, Some(take ev))),
                     None => Ok(StepDone(FlowNext)),
                 },
-                Error(take e) => Error(take e),
+                Error(HaltErr(code, opt)) => Error(HaltErr(code, opt)),
             }
         },
         EReduce(gen, pat, init, upd) => {
@@ -4541,7 +5259,8 @@ fn eval_expr_step(
                         FlowBreak(clone(bname))
                     }
                 },
-                other => take other,
+                FlowNext => FlowNext,
+                FlowHalt(code) => FlowHalt(code),
             }
             Ok(StepDone(take fl))
         },

@@ -50,7 +50,35 @@ fn array_demand(prog: Program, id: u64, env: EnvRef, st: EvalState) -> ArrayDema
                 }
             }
         },
-        _ => {},
+        hjq.EIdentity
+            | hjq.ERecurse
+            | hjq.ELitNull
+            | hjq.ELitBool(..)
+            | hjq.ELitNum(..)
+            | hjq.ELitStr(..)
+            | hjq.EInterp(..)
+            | hjq.EFormat(..)
+            | hjq.EVar(..)
+            | hjq.ELoc(..)
+            | hjq.EPipe(..)
+            | hjq.EComma(..)
+            | hjq.EBind(..)
+            | hjq.EBin(..)
+            | hjq.ENeg(..)
+            | hjq.EAssign(..)
+            | hjq.EField(..)
+            | hjq.ESlice(..)
+            | hjq.EIter(..)
+            | hjq.EOpt(..)
+            | hjq.EArr(..)
+            | hjq.EObj(..)
+            | hjq.EIf(..)
+            | hjq.ETry(..)
+            | hjq.EReduce(..)
+            | hjq.EForeach(..)
+            | hjq.ELabel(..)
+            | hjq.EBreak(..)
+            | hjq.EDefs(..) => {},
     }
     AllItems
 }
@@ -144,7 +172,10 @@ fn array_result(
             ) => Error(runtime_err(
                 "\(val_type_name(input)) (\(val_preview(input))) cannot be grouped, as it is not an array",
             )),
-            _ => Error(runtime_err(
+            hjq.SortBy(..)
+                | hjq.UniqueBy(
+                    ..,
+                ) => Error(runtime_err(
                 "\(val_type_name(input)) (\(val_preview(input))) cannot be sorted, as it is not an array",
             )),
         }
@@ -169,7 +200,7 @@ fn array_result(
             let same = match op {
                 GroupBy(_) => array_eq(a, b, 0) ?=> |msg| runtime_err(msg),
                 UniqueBy(_) => (array_cmp(a, b, 0) ?=> |msg| runtime_err(msg)) == Equal,
-                _ => false,
+                hjq.FlattenAll | hjq.SortBy(..) => false,
             }
             if same {
                 continue

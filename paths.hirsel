@@ -38,7 +38,12 @@ pub fn normalize_slice_bound(
             }
             Ok(idx)
         },
-        _ => Error(runtime_err("Start and end indices of an array slice must be numbers")),
+        hjq.Bool(..)
+            | hjq.Str(..)
+            | hjq.Arr(..)
+            | hjq.Obj(
+                ..,
+            ) => Error(runtime_err("Start and end indices of an array slice must be numbers")),
     }
 }
 
@@ -83,7 +88,12 @@ pub fn val_index_field(base: Value, key: String) -> Result[Value, EvalError] {
             Some(take v) => Ok(take v),
             None => Ok(Null),
         },
-        _ => Error(runtime_err(
+        hjq.Bool(..)
+            | hjq.Num(..)
+            | hjq.Str(..)
+            | hjq.Arr(
+                ..,
+            ) => Error(runtime_err(
             "Cannot index \(val_type_name(base)) with string (\(val_preview(Str(clone(key)))))",
         )),
     }
@@ -94,7 +104,7 @@ pub fn val_index_dynamic(base: Value, idx: Value) -> Result[Value, EvalError] {
         Null => match view idx {
             Str(_) => return Ok(Null),
             Num(_, _) => return Ok(Null),
-            _ => {},
+            hjq.Null | hjq.Bool(..) | hjq.Arr(..) | hjq.Obj(..) => {},
         },
         Obj(o) => {
             if let Str(k) = view idx {
@@ -125,14 +135,14 @@ pub fn val_index_dynamic(base: Value, idx: Value) -> Result[Value, EvalError] {
                 }
             },
             Arr(needle) => return Ok(array(find_subarray_indices(xs, needle))),
-            _ => {},
+            hjq.Null | hjq.Bool(..) | hjq.Str(..) | hjq.Obj(..) => {},
         },
         Str(hay) => {
             if let Str(needle) = view idx {
                 return Ok(array(find_substr_indices(hay, needle)))
             }
         },
-        _ => {},
+        hjq.Bool(..) | hjq.Num(..) => {},
     }
     Error(runtime_err(
         "Cannot index \(val_type_name(base)) with \(val_type_name(idx)) (\(val_preview(idx)))",
@@ -166,7 +176,9 @@ pub fn val_slice(base: Value, start_v: Value, end_v: Value) -> Result[Value, Eva
                 Ok(Str(str_slice_chars(str_v, int.narrow(s), int.narrow(e))))
             }
         },
-        _ => Error(runtime_err("Cannot slice \(val_type_name(base))")),
+        hjq.Bool(..)
+            | hjq.Num(..)
+            | hjq.Obj(..) => Error(runtime_err("Cannot slice \(val_type_name(base))")),
     }
 }
 
@@ -181,7 +193,12 @@ fn getpath_borrow(cur: Value, path: List[Value], idx: u64) -> Result[Value, Eval
                 Some(pos) => getpath_borrow(o.entries[pos].val, path, idx + 1),
                 None => getpath_borrow(Null, path, idx + 1),
             },
-            _ => Error(runtime_err(
+            hjq.Bool(..)
+                | hjq.Num(..)
+                | hjq.Str(..)
+                | hjq.Arr(
+                    ..,
+                ) => Error(runtime_err(
                 "Cannot index \(val_type_name(cur)) with string (\(val_preview(Str(clone(k)))))",
             )),
         },
@@ -206,7 +223,12 @@ fn getpath_borrow(cur: Value, path: List[Value], idx: u64) -> Result[Value, Eval
                     getpath_borrow(xs[ui], path, idx + 1)
                 }
             },
-            _ => Error(runtime_err(
+            hjq.Bool(..)
+                | hjq.Num(..)
+                | hjq.Str(..)
+                | hjq.Obj(
+                    ..,
+                ) => Error(runtime_err(
                 "Cannot index \(val_type_name(cur)) with number (\(val_preview(number(x))))",
             )),
         },
@@ -222,8 +244,12 @@ fn getpath_borrow(cur: Value, path: List[Value], idx: u64) -> Result[Value, Eval
             let sliced = val_slice(cur, sv, ev)?
             getpath_borrow(sliced, path, idx + 1)
         },
-        other => Error(runtime_err(
-            "Cannot index \(val_type_name(cur)) with \(val_type_name(other))",
+        hjq.Null
+            | hjq.Bool(..)
+            | hjq.Arr(
+                ..,
+            ) => Error(runtime_err(
+            "Cannot index \(val_type_name(cur)) with \(val_type_name(path[idx]))",
         )),
     }
 }
@@ -262,7 +288,7 @@ fn new_path(path: List[Value], start: u64, take new_val: Value) -> Result[Value,
                     return Error(runtime_err("Array index too large"))
                 }
             },
-            _ => break,
+            hjq.Null | hjq.Bool(..) | hjq.Arr(..) | hjq.Obj(..) => break,
         }
         at += 1
     }
@@ -285,7 +311,10 @@ fn new_path(path: List[Value], start: u64, take new_val: Value) -> Result[Value,
                 list.push(mut xs, take child)
                 child = array(take xs)
             },
-            _ => fail("expected field or array index"),
+            hjq.Null
+                | hjq.Bool(..)
+                | hjq.Arr(..)
+                | hjq.Obj(..) => fail("expected field or array index"),
         }
     }
     Ok(take child)
@@ -348,7 +377,13 @@ fn setpath_mut_rec(
                     },
                 }
             },
-            _ => Error(runtime_err(
+            hjq.Null
+                | hjq.Bool(..)
+                | hjq.Num(..)
+                | hjq.Str(..)
+                | hjq.Arr(
+                    ..,
+                ) => Error(runtime_err(
                 "Cannot index \(val_type_name(root)) with string (\(val_preview(Str(clone(k)))))",
             )),
         },
@@ -393,7 +428,12 @@ fn setpath_mut_rec(
                         res
                     }
                 },
-                _ => Error(runtime_err("Cannot index \(val_type_name(root)) with number")),
+                hjq.Bool(..)
+                    | hjq.Num(..)
+                    | hjq.Str(..)
+                    | hjq.Obj(
+                        ..,
+                    ) => Error(runtime_err("Cannot index \(val_type_name(root)) with number")),
             }
         },
         Obj(so) => {
@@ -410,7 +450,11 @@ fn setpath_mut_rec(
                     let prev = replace(mut root, Null)
                     let xs = match take prev {
                         Arr(take a) => array_owned(take a),
-                        _ => list.new(),
+                        hjq.Null
+                            | hjq.Bool(..)
+                            | hjq.Num(..)
+                            | hjq.Str(..)
+                            | hjq.Obj(..) => list.new(),
                     }
                     let n: i64 = int.narrow(list.len(xs))
                     let s = normalize_slice_bound(sv, n, 0, false)?
@@ -453,11 +497,19 @@ fn setpath_mut_rec(
                     Ok(())
                 },
                 Str(_) => Error(runtime_err("Cannot update string slices")),
-                _ => Error(runtime_err("Cannot update slice of \(val_type_name(root))")),
+                hjq.Bool(..)
+                    | hjq.Num(..)
+                    | hjq.Obj(
+                        ..,
+                    ) => Error(runtime_err("Cannot update slice of \(val_type_name(root))")),
             }
         },
-        other => Error(runtime_err(
-            "Cannot index \(val_type_name(root)) with \(val_type_name(other))",
+        hjq.Null
+            | hjq.Bool(..)
+            | hjq.Arr(
+                ..,
+            ) => Error(runtime_err(
+            "Cannot index \(val_type_name(root)) with \(val_type_name(path[idx]))",
         )),
     }
 }
@@ -533,7 +585,13 @@ fn add_at_path_mut_rec(
                     },
                 }
             },
-            _ => Error(runtime_err(
+            hjq.Null
+                | hjq.Bool(..)
+                | hjq.Num(..)
+                | hjq.Str(..)
+                | hjq.Arr(
+                    ..,
+                ) => Error(runtime_err(
                 "Cannot index \(val_type_name(root)) with string (\(val_preview(Str(clone(k)))))",
             )),
         },
@@ -595,10 +653,15 @@ fn add_at_path_mut_rec(
                     root = array(take arr)
                     res
                 },
-                _ => Error(runtime_err("Cannot index \(val_type_name(root)) with number")),
+                hjq.Bool(..)
+                    | hjq.Num(..)
+                    | hjq.Str(..)
+                    | hjq.Obj(
+                        ..,
+                    ) => Error(runtime_err("Cannot index \(val_type_name(root)) with number")),
             }
         },
-        _ => {
+        hjq.Null | hjq.Bool(..) | hjq.Arr(..) | hjq.Obj(..) => {
             let cur_val = getpath_val(root, path)?
             let mut nv = take cur_val
             match val_add_into(mut nv, rhs_val) {
@@ -646,7 +709,12 @@ fn delpath_one_mut(mut root: Value, path: List[Value], idx: u64) -> Result[(), E
                 root = object(take o)
                 res
             },
-            _ => Error(runtime_err("Cannot delete string field from \(val_type_name(root))")),
+            hjq.Bool(..)
+                | hjq.Num(..)
+                | hjq.Str(..)
+                | hjq.Arr(
+                    ..,
+                ) => Error(runtime_err("Cannot delete string field from \(val_type_name(root))")),
         },
         Num(x, _) => {
             if float.is_nan(x) || !float.is_finite(x) {
@@ -684,7 +752,14 @@ fn delpath_one_mut(mut root: Value, path: List[Value], idx: u64) -> Result[(), E
                     root = array(take arr)
                     res
                 },
-                _ => Error(runtime_err("Cannot delete numeric index from \(val_type_name(root))")),
+                hjq.Bool(..)
+                    | hjq.Num(..)
+                    | hjq.Str(..)
+                    | hjq.Obj(
+                        ..,
+                    ) => Error(runtime_err(
+                    "Cannot delete numeric index from \(val_type_name(root))",
+                )),
             }
         },
         Obj(so) => {
@@ -722,10 +797,17 @@ fn delpath_one_mut(mut root: Value, path: List[Value], idx: u64) -> Result[(), E
                     root = array(take out)
                     Ok(())
                 },
-                _ => Error(runtime_err("Cannot delete slice from \(val_type_name(root))")),
+                hjq.Bool(..)
+                    | hjq.Num(..)
+                    | hjq.Str(..)
+                    | hjq.Obj(
+                        ..,
+                    ) => Error(runtime_err("Cannot delete slice from \(val_type_name(root))")),
             }
         },
-        _ => Error(runtime_err("Invalid path segment in delpaths")),
+        hjq.Null
+            | hjq.Bool(..)
+            | hjq.Arr(..) => Error(runtime_err("Invalid path segment in delpaths")),
     }
 }
 
@@ -779,7 +861,7 @@ fn normalize_path_borrow(cur: Value, path: List[Value], idx: u64, mut out: List[
                 return
             }
         },
-        _ => {},
+        hjq.Null | hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) => {},
     }
     list.push(mut out, val_clone(path[idx]))
     normalize_path_borrow(Null, path, idx + 1, mut out)

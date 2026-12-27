@@ -56,11 +56,69 @@ fn needs_fields(prog: Program, id: u64, mut keys: List[String]) -> bool {
                             && needs_fields(prog, b, mut keys)
                     }
                 },
-                _ => {},
+                hjq.ERecurse
+                    | hjq.ELitNull
+                    | hjq.ELitBool(..)
+                    | hjq.ELitNum(..)
+                    | hjq.ELitStr(..)
+                    | hjq.EInterp(..)
+                    | hjq.EFormat(..)
+                    | hjq.EVar(..)
+                    | hjq.ELoc(..)
+                    | hjq.EPipe(..)
+                    | hjq.EComma(..)
+                    | hjq.EBind(..)
+                    | hjq.EBin(..)
+                    | hjq.ENeg(..)
+                    | hjq.EAssign(..)
+                    | hjq.EField(..)
+                    | hjq.EIndex(..)
+                    | hjq.ESlice(..)
+                    | hjq.EIter(..)
+                    | hjq.EOpt(..)
+                    | hjq.EArr(..)
+                    | hjq.EObj(..)
+                    | hjq.EIf(..)
+                    | hjq.ETry(..)
+                    | hjq.EReduce(..)
+                    | hjq.EForeach(..)
+                    | hjq.ELabel(..)
+                    | hjq.EBreak(..)
+                    | hjq.EDefs(..) => {},
             }
             needs_fields(prog, a, mut keys)
         },
-        _ => false,
+        hjq.EIdentity
+            | hjq.ERecurse
+            | hjq.ELitNull
+            | hjq.ELitBool(..)
+            | hjq.ELitNum(..)
+            | hjq.ELitStr(..)
+            | hjq.EInterp(..)
+            | hjq.EFormat(..)
+            | hjq.EVar(..)
+            | hjq.ELoc(..)
+            | hjq.EPipe(..)
+            | hjq.EComma(..)
+            | hjq.EBind(..)
+            | hjq.EBin(..)
+            | hjq.ENeg(..)
+            | hjq.EAssign(..)
+            | hjq.EField(..)
+            | hjq.EIndex(..)
+            | hjq.ESlice(..)
+            | hjq.EIter(..)
+            | hjq.EOpt(..)
+            | hjq.EArr(..)
+            | hjq.EObj(..)
+            | hjq.EIf(_, _, _, None | Some(..))
+            | hjq.ETry(..)
+            | hjq.EReduce(..)
+            | hjq.EForeach(..)
+            | hjq.ELabel(..)
+            | hjq.EBreak(..)
+            | hjq.EDefs(..)
+            | hjq.ECall(..) => false,
     }
 }
 
@@ -233,7 +291,7 @@ pub fn projector(
             each = true
             clone(names)
         },
-        _ => return None,
+        hjq.Whole | hjq.KeepIf(..) => return None,
     }
     let mut predicate: Option[Comparison] = None
     if let EPipe(lhs, rhs) = view prog.exprs[id] {
@@ -248,7 +306,14 @@ pub fn projector(
         }
         match op {
             OpGe | OpGt | OpLt | OpLe | OpEq | OpNe => {},
-            _ => return None,
+            hjq.OpAdd
+                | hjq.OpSub
+                | hjq.OpMul
+                | hjq.OpDiv
+                | hjq.OpMod
+                | hjq.OpAnd
+                | hjq.OpOr
+                | hjq.OpAlt => return None,
         }
         let Some(field) = field_index(prog, a, keys) else {
             return None
@@ -258,7 +323,33 @@ pub fn projector(
             ELitStr(s) => Str(clone(s)),
             ELitBool(v) => Bool(v),
             ELitNull => Null,
-            _ => return None,
+            hjq.EIdentity
+                | hjq.ERecurse
+                | hjq.EInterp(..)
+                | hjq.EFormat(..)
+                | hjq.EVar(..)
+                | hjq.ELoc(..)
+                | hjq.EPipe(..)
+                | hjq.EComma(..)
+                | hjq.EBind(..)
+                | hjq.EBin(..)
+                | hjq.ENeg(..)
+                | hjq.EAssign(..)
+                | hjq.EField(..)
+                | hjq.EIndex(..)
+                | hjq.ESlice(..)
+                | hjq.EIter(..)
+                | hjq.EOpt(..)
+                | hjq.EArr(..)
+                | hjq.EObj(..)
+                | hjq.EIf(..)
+                | hjq.ETry(..)
+                | hjq.EReduce(..)
+                | hjq.EForeach(..)
+                | hjq.ELabel(..)
+                | hjq.EBreak(..)
+                | hjq.EDefs(..)
+                | hjq.ECall(..) => return None,
         }
         predicate = Some(Comparison(field: field, op: op, literal: take literal))
         id = rhs
