@@ -29,16 +29,12 @@ fn format_html_str(s: String) -> String {
         if i > at {
             list.append(mut out, list.slice(b, at, i))
         }
-        if c == b'<' {
-            list.append(mut out, b"&lt;")
-        } else if c == b'>' {
-            list.append(mut out, b"&gt;")
-        } else if c == b'&' {
-            list.append(mut out, b"&amp;")
-        } else if c == b'\'' {
-            list.append(mut out, b"&apos;")
-        } else {
-            list.append(mut out, b"&quot;")
+        match c {
+            b'<' => list.append(mut out, b"&lt;"),
+            b'>' => list.append(mut out, b"&gt;"),
+            b'&' => list.append(mut out, b"&amp;"),
+            b'\'' => list.append(mut out, b"&apos;"),
+            _ => list.append(mut out, b"&quot;"),
         }
         at = i + 1
     }

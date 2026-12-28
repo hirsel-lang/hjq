@@ -25,20 +25,27 @@ pub fn parse_re_flags(s: String) -> Result[ReFlags, EvalError] {
     let b = string.as_bytes(s)
     for i in 0u64 .. list.len(b) {
         let c = b[i]
-        if c == b'g' {
-            f.global = true
-        } else if c == b'i' {
-            f.icase = true
-        } else if c == b'm' || c == b'p' {
-            f.dotall = true
-        } else if c == b's' {} else if c == b'x' {
-            f.extended = true
-        } else if c == b'n' {
-            f.ignore_empty = true
-        } else if c == b'l' {
-            f.longest = true
-        } else {
-            return Error(runtime_err("\(s) is not a valid regex flag"))
+        match c {
+            b'g' => {
+                f.global = true
+            },
+            b'i' => {
+                f.icase = true
+            },
+            b'm' | b'p' => {
+                f.dotall = true
+            },
+            b's' => {},
+            b'x' => {
+                f.extended = true
+            },
+            b'n' => {
+                f.ignore_empty = true
+            },
+            b'l' => {
+                f.longest = true
+            },
+            _ => return Error(runtime_err("\(s) is not a valid regex flag")),
         }
     }
     Ok(take f)

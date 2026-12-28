@@ -48,64 +48,36 @@ fn trim_str(s: String, do_left: bool, do_right: bool) -> String {
 }
 
 fn eval_math_unary(name: String, x: f64) -> Option[f64] {
-    if name == "abs" || name == "fabs" {
-        Some(float.abs(x))
-    } else if name == "floor" {
-        Some(float.floor(x))
-    } else if name == "ceil" {
-        Some(float.ceil(x))
-    } else if name == "round" {
-        Some(float.round(x))
-    } else if name == "trunc" {
-        Some(float.trunc(x))
-    } else if name == "nearbyint" || name == "rint" {
-        Some(float.round_even(x))
-    } else if name == "sqrt" {
-        Some(float.sqrt(x))
-    } else if name == "cbrt" {
-        Some(float.cbrt(x))
-    } else if name == "sin" {
-        Some(float.sin(x))
-    } else if name == "cos" {
-        Some(float.cos(x))
-    } else if name == "tan" {
-        Some(float.tan(x))
-    } else if name == "asin" {
-        Some(float.asin(x))
-    } else if name == "acos" {
-        Some(float.acos(x))
-    } else if name == "atan" {
-        Some(float.atan(x))
-    } else if name == "sinh" {
-        Some(float.sinh(x))
-    } else if name == "cosh" {
-        Some(float.cosh(x))
-    } else if name == "tanh" {
-        Some(float.tanh(x))
-    } else if name == "asinh" {
-        Some(float.asinh(x))
-    } else if name == "acosh" {
-        Some(float.acosh(x))
-    } else if name == "atanh" {
-        Some(float.atanh(x))
-    } else if name == "exp" {
-        Some(float.exp(x))
-    } else if name == "exp2" {
-        Some(float.exp2(x))
-    } else if name == "expm1" {
-        Some(float.expm1(x))
-    } else if name == "exp10" || name == "pow10" {
-        Some(float.pow(10.0, x))
-    } else if name == "log" {
-        Some(float.ln(x))
-    } else if name == "log2" {
-        Some(float.log2(x))
-    } else if name == "log10" {
-        Some(float.log10(x))
-    } else if name == "log1p" {
-        Some(float.log1p(x))
-    } else if name == "logb" {
-        match float.ilogb(x) {
+    match name {
+        "abs" | "fabs" => Some(float.abs(x)),
+        "floor" => Some(float.floor(x)),
+        "ceil" => Some(float.ceil(x)),
+        "round" => Some(float.round(x)),
+        "trunc" => Some(float.trunc(x)),
+        "nearbyint" | "rint" => Some(float.round_even(x)),
+        "sqrt" => Some(float.sqrt(x)),
+        "cbrt" => Some(float.cbrt(x)),
+        "sin" => Some(float.sin(x)),
+        "cos" => Some(float.cos(x)),
+        "tan" => Some(float.tan(x)),
+        "asin" => Some(float.asin(x)),
+        "acos" => Some(float.acos(x)),
+        "atan" => Some(float.atan(x)),
+        "sinh" => Some(float.sinh(x)),
+        "cosh" => Some(float.cosh(x)),
+        "tanh" => Some(float.tanh(x)),
+        "asinh" => Some(float.asinh(x)),
+        "acosh" => Some(float.acosh(x)),
+        "atanh" => Some(float.atanh(x)),
+        "exp" => Some(float.exp(x)),
+        "exp2" => Some(float.exp2(x)),
+        "expm1" => Some(float.expm1(x)),
+        "exp10" | "pow10" => Some(float.pow(10.0, x)),
+        "log" => Some(float.ln(x)),
+        "log2" => Some(float.log2(x)),
+        "log10" => Some(float.log10(x)),
+        "log1p" => Some(float.log1p(x)),
+        "logb" => match float.ilogb(x) {
             Some(e) => Some(float.from_int(e)),
             None => {
                 if float.is_nan(x) {
@@ -116,41 +88,36 @@ fn eval_math_unary(name: String, x: f64) -> Option[f64] {
                     Some(f64_inf())
                 }
             },
-        }
-    } else {
-        None
+        },
+        _ => None,
     }
 }
 
 fn eval_math_binary(name: String, x: f64, y: f64) -> Option[f64] {
-    if name == "pow" {
-        Some(float.pow(x, y))
-    } else if name == "atan2" {
-        Some(float.atan2(x, y))
-    } else if name == "hypot" {
-        Some(float.hypot(x, y))
-    } else if name == "fmod" {
-        Some(float.fmod(x, y))
-    } else if name == "remainder" || name == "drem" {
-        let q = float.round_even(x / y)
-        Some(x - q * y)
-    } else if name == "fmax" {
-        Some(float.max(x, y))
-    } else if name == "fmin" {
-        Some(float.min(x, y))
-    } else if name == "fdim" {
-        if float.gt(x, y) {
-            Some(x - y)
-        } else {
-            Some(0.0)
-        }
-    } else if name == "copysign" {
-        Some(float.copysign(x, y))
-    } else if name == "ldexp" || name == "scalbln" {
-        let e: i32 = int.truncate(clamp_to_i64(y))
-        Some(float.ldexp(x, e))
-    } else {
-        None
+    match name {
+        "pow" => Some(float.pow(x, y)),
+        "atan2" => Some(float.atan2(x, y)),
+        "hypot" => Some(float.hypot(x, y)),
+        "fmod" => Some(float.fmod(x, y)),
+        "remainder" | "drem" => {
+            let q = float.round_even(x / y)
+            Some(x - q * y)
+        },
+        "fmax" => Some(float.max(x, y)),
+        "fmin" => Some(float.min(x, y)),
+        "fdim" => {
+            if float.gt(x, y) {
+                Some(x - y)
+            } else {
+                Some(0.0)
+            }
+        },
+        "copysign" => Some(float.copysign(x, y)),
+        "ldexp" | "scalbln" => {
+            let e: i32 = int.truncate(clamp_to_i64(y))
+            Some(float.ldexp(x, e))
+        },
+        _ => None,
     }
 }
 
@@ -403,74 +370,80 @@ fn emit_regex(
     mut st: EvalState,
     emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits,
 ) -> Result[Flow, EvalError] waits {
-    if name == "test" {
-        let hit = regex_test(mut re, hay)?
-        let fl = emit(mut st, Bool(hit))?
-        if fl != FlowNext {
-            return Ok(fl)
-        }
-    } else if name == "match" {
-        let ms = regex_find_all(mut re, hay)?
-        let mut cursor = MatchCursor(
-            byte_pos: 0,
-            char_idx: 0,
-            order: list.with_capacity(re.group_count * 2),
-            indices: list.filled(re.group_count * 2, 0u64),
-        )
-        for mi in 0u64 .. list.len(ms) {
-            let mv = regex_match_to_value(re, hay, ms[mi], mut cursor)
-            let fl = emit(mut st, take mv)?
+    match name {
+        "test" => {
+            let hit = regex_test(mut re, hay)?
+            let fl = emit(mut st, Bool(hit))?
             if fl != FlowNext {
                 return Ok(fl)
             }
-        }
-    } else if name == "capture" {
-        let ms = regex_find_all(mut re, hay)?
-        for m in ms {
-            let fl = emit(mut st, capture_object(re, m, hay))?
-            if fl != FlowNext {
-                return Ok(fl)
-            }
-        }
-    } else if name == "scan" {
-        let ms = regex_find_all(mut re, hay)?
-        for mi in 0u64 .. list.len(ms) {
-            let m = view ms[mi]
-            let v = if re.group_count > 0 {
-                let mut caps: List[Value] = list.with_capacity(re.group_count)
-                for g in 1u64 .. re.group_count + 1 {
-                    let gs = m.slots[g * 2]
-                    let ge = m.slots[g * 2 + 1]
-                    if gs == RE_NONE || ge == RE_NONE {
-                        list.push(mut caps, Null)
-                    } else {
-                        list.push(mut caps, Str(string.from(string.slice(hay, gs, ge))))
-                    }
+        },
+        "match" => {
+            let ms = regex_find_all(mut re, hay)?
+            let mut cursor = MatchCursor(
+                byte_pos: 0,
+                char_idx: 0,
+                order: list.with_capacity(re.group_count * 2),
+                indices: list.filled(re.group_count * 2, 0u64),
+            )
+            for mi in 0u64 .. list.len(ms) {
+                let mv = regex_match_to_value(re, hay, ms[mi], mut cursor)
+                let fl = emit(mut st, take mv)?
+                if fl != FlowNext {
+                    return Ok(fl)
                 }
-                array(take caps)
-            } else {
-                Str(string.from(string.slice(hay, m.slots[0], m.slots[1])))
             }
-            let fl = emit(mut st, take v)?
+        },
+        "capture" => {
+            let ms = regex_find_all(mut re, hay)?
+            for m in ms {
+                let fl = emit(mut st, capture_object(re, m, hay))?
+                if fl != FlowNext {
+                    return Ok(fl)
+                }
+            }
+        },
+        "scan" => {
+            let ms = regex_find_all(mut re, hay)?
+            for mi in 0u64 .. list.len(ms) {
+                let m = view ms[mi]
+                let v = if re.group_count > 0 {
+                    let mut caps: List[Value] = list.with_capacity(re.group_count)
+                    for g in 1u64 .. re.group_count + 1 {
+                        let gs = m.slots[g * 2]
+                        let ge = m.slots[g * 2 + 1]
+                        if gs == RE_NONE || ge == RE_NONE {
+                            list.push(mut caps, Null)
+                        } else {
+                            list.push(mut caps, Str(string.from(string.slice(hay, gs, ge))))
+                        }
+                    }
+                    array(take caps)
+                } else {
+                    Str(string.from(string.slice(hay, m.slots[0], m.slots[1])))
+                }
+                let fl = emit(mut st, take v)?
+                if fl != FlowNext {
+                    return Ok(fl)
+                }
+            }
+        },
+        _ => {
+            let mut last = 0u64
+            for (start, end) in regex_spans(mut re, hay)? {
+                let piece = string.from(string.slice(hay, last, start))
+                last = end
+                let fl = emit(mut st, Str(take piece))?
+                if fl != FlowNext {
+                    return Ok(fl)
+                }
+            }
+            let tail = string.from(string.slice(hay, last, string.byte_len(hay)))
+            let fl = emit(mut st, Str(take tail))?
             if fl != FlowNext {
                 return Ok(fl)
             }
-        }
-    } else {
-        let mut last = 0u64
-        for (start, end) in regex_spans(mut re, hay)? {
-            let piece = string.from(string.slice(hay, last, start))
-            last = end
-            let fl = emit(mut st, Str(take piece))?
-            if fl != FlowNext {
-                return Ok(fl)
-            }
-        }
-        let tail = string.from(string.slice(hay, last, string.byte_len(hay)))
-        let fl = emit(mut st, Str(take tail))?
-        if fl != FlowNext {
-            return Ok(fl)
-        }
+        },
     }
     Ok(FlowNext)
 }
@@ -1194,18 +1167,21 @@ pub fn eval_builtin_ext(
     }
     if arity == 2
         && (
-            name == "pow"
-                || name == "atan2"
-                || name == "hypot"
-                || name == "fmod"
-                || name == "remainder"
-                || name == "drem"
-                || name == "fmax"
-                || name == "fmin"
-                || name == "fdim"
-                || name == "copysign"
-                || name == "ldexp"
-                || name == "scalbln"
+            match name {
+                "pow"
+                    | "atan2"
+                    | "hypot"
+                    | "fmod"
+                    | "remainder"
+                    | "drem"
+                    | "fmax"
+                    | "fmin"
+                    | "fdim"
+                    | "copysign"
+                    | "ldexp"
+                    | "scalbln" => true,
+                _ => false,
+            }
         ) {
         let xs = eval_collect(prog, args[0], input, env, mut st)?
         let ys = eval_collect(prog, args[1], input, env, mut st)?
@@ -1243,7 +1219,10 @@ pub fn eval_builtin_ext(
     }
     // Regex builtins
     if (
-        name == "test" || name == "match" || name == "capture" || name == "scan" || name == "splits"
+        match name {
+            "test" | "match" | "capture" | "scan" | "splits" => true,
+            _ => false,
+        }
     )
         && (arity == 1 || arity == 2) {
         let Str(hay) = input else {

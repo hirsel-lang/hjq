@@ -84,84 +84,104 @@ fn parse_cli(argv: Args) -> Result[CliConfig, String] {
             continue
         }
         if !stop_opts && string.starts_with(arg, "--") {
-            if arg == "--compact-output" {
-                cfg.fmt.compact = true
-            } else if arg == "--raw-output" {
-                cfg.fmt.raw = true
-            } else if arg == "--join-output" {
-                cfg.fmt.raw = true
-                cfg.join_output = true
-            } else if arg == "--raw-output0" {
-                cfg.fmt.raw = true
-                cfg.raw_output0 = true
-            } else if arg == "--null-input" {
-                cfg.null_input = true
-            } else if arg == "--slurp" {
-                cfg.slurp = true
-            } else if arg == "--raw-input" {
-                cfg.raw_input = true
-            } else if arg == "--exit-status" {
-                cfg.exit_status = true
-            } else if arg == "--ascii-output" {
-                cfg.fmt.ascii = true
-            } else if arg == "--sort-keys" {
-                cfg.fmt.sort_keys = true
-            } else if arg == "--monochrome-output" || arg == "--color-output" {
-                // accepted
-            } else if arg == "--tab" {
-                cfg.fmt.use_tab = true
-            } else if arg == "--indent" {
-                let Some(nv) = args.get(argv, i) else {
-                    return Error("hjq: --indent takes a parameter")
-                }
-                i += 1
-                match int.parse_uint(nv, 10) {
-                    Ok(n) => {
-                        if n > 7 {
-                            return Error("hjq: --indent takes a number between 0 and 7")
-                        }
-                        cfg.fmt.indent = n
-                    },
-                    Error(_) => return Error("hjq: --indent takes a number between 0 and 7"),
-                }
-            } else if arg == "--from-file" {
-                let Some(fv) = args.get(argv, i) else {
-                    return Error("hjq: --from-file takes a parameter")
-                }
-                i += 1
-                cfg.filter_file = Some(string.from(fv))
-            } else if arg == "--arg" {
-                let (Some(k), Some(v)) = (args.get(argv, i), args.get(argv, i + 1)) else {
-                    return Error("hjq: --arg takes two parameters")
-                }
-                i += 2
-                list.push(mut cfg.arg_strs, (string.from(k), string.from(v)))
-            } else if arg == "--argjson" {
-                let (Some(k), Some(v)) = (args.get(argv, i), args.get(argv, i + 1)) else {
-                    return Error("hjq: --argjson takes two parameters")
-                }
-                i += 2
-                list.push(mut cfg.arg_jsons, (string.from(k), string.from(v)))
-            } else if arg == "--rawfile" {
-                let (Some(k), Some(v)) = (args.get(argv, i), args.get(argv, i + 1)) else {
-                    return Error("hjq: --rawfile takes two parameters")
-                }
-                i += 2
-                list.push(mut cfg.arg_rawfiles, (string.from(k), string.from(v)))
-            } else if arg == "--slurpfile" {
-                let (Some(k), Some(v)) = (args.get(argv, i), args.get(argv, i + 1)) else {
-                    return Error("hjq: --slurpfile takes two parameters")
-                }
-                i += 2
-                list.push(mut cfg.arg_slurpfiles, (string.from(k), string.from(v)))
-            } else if arg == "--help" {
-                cfg.show_help = true
-                return Ok(take cfg)
-            } else if arg == "--version" {
-                cfg.show_version = true
-                return Ok(take cfg)
-            } else {
-                return Error("hjq: Unknown option \(arg)")
+            match arg {
+                "--compact-output" => {
+                    cfg.fmt.compact = true
+                },
+                "--raw-output" => {
+                    cfg.fmt.raw = true
+                },
+                "--join-output" => {
+                    cfg.fmt.raw = true
+                    cfg.join_output = true
+                },
+                "--raw-output0" => {
+                    cfg.fmt.raw = true
+                    cfg.raw_output0 = true
+                },
+                "--null-input" => {
+                    cfg.null_input = true
+                },
+                "--slurp" => {
+                    cfg.slurp = true
+                },
+                "--raw-input" => {
+                    cfg.raw_input = true
+                },
+                "--exit-status" => {
+                    cfg.exit_status = true
+                },
+                "--ascii-output" => {
+                    cfg.fmt.ascii = true
+                },
+                "--sort-keys" => {
+                    cfg.fmt.sort_keys = true
+                },
+                "--monochrome-output" | "--color-output" => {
+                    // accepted
+                },
+                "--tab" => {
+                    cfg.fmt.use_tab = true
+                },
+                "--indent" => {
+                    let Some(nv) = args.get(argv, i) else {
+                        return Error("hjq: --indent takes a parameter")
+                    }
+                    i += 1
+                    match int.parse_uint(nv, 10) {
+                        Ok(n) => {
+                            if n > 7 {
+                                return Error("hjq: --indent takes a number between 0 and 7")
+                            }
+                            cfg.fmt.indent = n
+                        },
+                        Error(_) => return Error("hjq: --indent takes a number between 0 and 7"),
+                    }
+                },
+                "--from-file" => {
+                    let Some(fv) = args.get(argv, i) else {
+                        return Error("hjq: --from-file takes a parameter")
+                    }
+                    i += 1
+                    cfg.filter_file = Some(string.from(fv))
+                },
+                "--arg" => {
+                    let (Some(k), Some(v)) = (args.get(argv, i), args.get(argv, i + 1)) else {
+                        return Error("hjq: --arg takes two parameters")
+                    }
+                    i += 2
+                    list.push(mut cfg.arg_strs, (string.from(k), string.from(v)))
+                },
+                "--argjson" => {
+                    let (Some(k), Some(v)) = (args.get(argv, i), args.get(argv, i + 1)) else {
+                        return Error("hjq: --argjson takes two parameters")
+                    }
+                    i += 2
+                    list.push(mut cfg.arg_jsons, (string.from(k), string.from(v)))
+                },
+                "--rawfile" => {
+                    let (Some(k), Some(v)) = (args.get(argv, i), args.get(argv, i + 1)) else {
+                        return Error("hjq: --rawfile takes two parameters")
+                    }
+                    i += 2
+                    list.push(mut cfg.arg_rawfiles, (string.from(k), string.from(v)))
+                },
+                "--slurpfile" => {
+                    let (Some(k), Some(v)) = (args.get(argv, i), args.get(argv, i + 1)) else {
+                        return Error("hjq: --slurpfile takes two parameters")
+                    }
+                    i += 2
+                    list.push(mut cfg.arg_slurpfiles, (string.from(k), string.from(v)))
+                },
+                "--help" => {
+                    cfg.show_help = true
+                    return Ok(take cfg)
+                },
+                "--version" => {
+                    cfg.show_version = true
+                    return Ok(take cfg)
+                },
+                _ => return Error("hjq: Unknown option \(arg)"),
             }
             continue
         }
@@ -172,60 +192,77 @@ fn parse_cli(argv: Args) -> Result[CliConfig, String] {
             while j < blen {
                 let c = b[j]
                 j += 1
-                if c == b'c' {
-                    cfg.fmt.compact = true
-                } else if c == b'r' {
-                    cfg.fmt.raw = true
-                } else if c == b'j' {
-                    cfg.fmt.raw = true
-                    cfg.join_output = true
-                } else if c == b'0' {
-                    cfg.fmt.raw = true
-                    cfg.raw_output0 = true
-                } else if c == b'n' {
-                    cfg.null_input = true
-                } else if c == b's' {
-                    cfg.slurp = true
-                } else if c == b'R' {
-                    cfg.raw_input = true
-                } else if c == b'e' {
-                    cfg.exit_status = true
-                } else if c == b'a' {
-                    cfg.fmt.ascii = true
-                } else if c == b'S' {
-                    cfg.fmt.sort_keys = true
-                } else if c == b'M' || c == b'C' {
-                    // accepted
-                } else if c == b'h' {
-                    cfg.show_help = true
-                    return Ok(take cfg)
-                } else if c == b'V' {
-                    cfg.show_version = true
-                    return Ok(take cfg)
-                } else if c == b'f' {
-                    if j < blen {
-                        cfg.filter_file = Some(string.from(string.slice(arg, j, blen)))
-                        break
-                    } else {
-                        let Some(fv) = args.get(argv, i) else {
-                            return Error("hjq: -f takes a parameter")
+                match c {
+                    b'c' => {
+                        cfg.fmt.compact = true
+                    },
+                    b'r' => {
+                        cfg.fmt.raw = true
+                    },
+                    b'j' => {
+                        cfg.fmt.raw = true
+                        cfg.join_output = true
+                    },
+                    b'0' => {
+                        cfg.fmt.raw = true
+                        cfg.raw_output0 = true
+                    },
+                    b'n' => {
+                        cfg.null_input = true
+                    },
+                    b's' => {
+                        cfg.slurp = true
+                    },
+                    b'R' => {
+                        cfg.raw_input = true
+                    },
+                    b'e' => {
+                        cfg.exit_status = true
+                    },
+                    b'a' => {
+                        cfg.fmt.ascii = true
+                    },
+                    b'S' => {
+                        cfg.fmt.sort_keys = true
+                    },
+                    b'M' | b'C' => {
+                        // accepted
+                    },
+                    b'h' => {
+                        cfg.show_help = true
+                        return Ok(take cfg)
+                    },
+                    b'V' => {
+                        cfg.show_version = true
+                        return Ok(take cfg)
+                    },
+                    b'f' => {
+                        if j < blen {
+                            cfg.filter_file = Some(string.from(string.slice(arg, j, blen)))
+                            break
+                        } else {
+                            let Some(fv) = args.get(argv, i) else {
+                                return Error("hjq: -f takes a parameter")
+                            }
+                            i += 1
+                            cfg.filter_file = Some(string.from(fv))
                         }
-                        i += 1
-                        cfg.filter_file = Some(string.from(fv))
-                    }
-                } else if c == b'L' {
-                    if j < blen {
-                        list.push(mut cfg.lib_paths, string.from(string.slice(arg, j, blen)))
-                        break
-                    } else {
-                        let Some(lv) = args.get(argv, i) else {
-                            return Error("hjq: -L takes a parameter")
+                    },
+                    b'L' => {
+                        if j < blen {
+                            list.push(mut cfg.lib_paths, string.from(string.slice(arg, j, blen)))
+                            break
+                        } else {
+                            let Some(lv) = args.get(argv, i) else {
+                                return Error("hjq: -L takes a parameter")
+                            }
+                            i += 1
+                            list.push(mut cfg.lib_paths, string.from(lv))
                         }
-                        i += 1
-                        list.push(mut cfg.lib_paths, string.from(lv))
-                    }
-                } else {
-                    return Error("hjq: Unknown option -\(string.from(string.slice(arg, j - 1, j)))")
+                    },
+                    _ => return Error(
+                        "hjq: Unknown option -\(string.from(string.slice(arg, j - 1, j)))",
+                    ),
                 }
             }
             continue

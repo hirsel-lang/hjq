@@ -193,45 +193,38 @@ pub fn parse_json_string(raw: Bytes, mut at: u64) -> Result[String, String] {
         }
         let e = raw[at]
         at += 1
-        if e == b'"' {
-            list.push(mut out, b'"')
-        } else if e == b'\\' {
-            list.push(mut out, b'\\')
-        } else if e == b'/' {
-            list.push(mut out, b'/')
-        } else if e == b'b' {
-            list.push(mut out, 0x08)
-        } else if e == b'f' {
-            list.push(mut out, 0x0C)
-        } else if e == b'n' {
-            list.push(mut out, b'\n')
-        } else if e == b'r' {
-            list.push(mut out, b'\r')
-        } else if e == b't' {
-            list.push(mut out, b'\t')
-        } else if e == b'u' {
-            let cp1 = parse_hex4(raw, mut at)?
-            if cp1 >= 0xD800 && cp1 <= 0xDBFF {
-                if at + 6 <= n && raw[at] == b'\\' && raw[at + 1] == b'u' {
-                    let mut at2 = at + 2
-                    let cp2 = parse_hex4(raw, mut at2)?
-                    if cp2 >= 0xDC00 && cp2 <= 0xDFFF {
-                        at = at2
-                        let combined = 0x10000u32 + ((cp1 - 0xD800) << 10) + (cp2 - 0xDC00)
-                        push_codepoint(mut out, combined)
+        match e {
+            b'"' => list.push(mut out, b'"'),
+            b'\\' => list.push(mut out, b'\\'),
+            b'/' => list.push(mut out, b'/'),
+            b'b' => list.push(mut out, 0x08),
+            b'f' => list.push(mut out, 0x0C),
+            b'n' => list.push(mut out, b'\n'),
+            b'r' => list.push(mut out, b'\r'),
+            b't' => list.push(mut out, b'\t'),
+            b'u' => {
+                let cp1 = parse_hex4(raw, mut at)?
+                if cp1 >= 0xD800 && cp1 <= 0xDBFF {
+                    if at + 6 <= n && raw[at] == b'\\' && raw[at + 1] == b'u' {
+                        let mut at2 = at + 2
+                        let cp2 = parse_hex4(raw, mut at2)?
+                        if cp2 >= 0xDC00 && cp2 <= 0xDFFF {
+                            at = at2
+                            let combined = 0x10000u32 + ((cp1 - 0xD800) << 10) + (cp2 - 0xDC00)
+                            push_codepoint(mut out, combined)
+                        } else {
+                            push_codepoint(mut out, 0xFFFD)
+                        }
                     } else {
                         push_codepoint(mut out, 0xFFFD)
                     }
-                } else {
+                } else if cp1 >= 0xDC00 && cp1 <= 0xDFFF {
                     push_codepoint(mut out, 0xFFFD)
+                } else {
+                    push_codepoint(mut out, cp1)
                 }
-            } else if cp1 >= 0xDC00 && cp1 <= 0xDFFF {
-                push_codepoint(mut out, 0xFFFD)
-            } else {
-                push_codepoint(mut out, cp1)
-            }
-        } else {
-            return Error("Invalid escape")
+            },
+            _ => return Error("Invalid escape"),
         }
         let start = at
         at = plain_end(raw, start, false)

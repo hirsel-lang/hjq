@@ -241,50 +241,43 @@ fn p_expect_kw(mut p: Parser, kw: String) -> Result[(), CompileError] {
 }
 
 fn parse_format_kind(name: String, line: u64, col: u64) -> Result[FmtKind, CompileError] {
-    if name == "text" {
-        Ok(FmtText)
-    } else if name == "json" {
-        Ok(FmtJson)
-    } else if name == "html" {
-        Ok(FmtHtml)
-    } else if name == "uri" {
-        Ok(FmtUri)
-    } else if name == "urid" {
-        Ok(FmtUrid)
-    } else if name == "csv" {
-        Ok(FmtCsv)
-    } else if name == "tsv" {
-        Ok(FmtTsv)
-    } else if name == "sh" {
-        Ok(FmtSh)
-    } else if name == "base64" {
-        Ok(FmtBase64)
-    } else if name == "base64d" {
-        Ok(FmtBase64d)
-    } else {
-        Error(compile_err("@\(name) is not defined", line, col))
+    match name {
+        "text" => Ok(FmtText),
+        "json" => Ok(FmtJson),
+        "html" => Ok(FmtHtml),
+        "uri" => Ok(FmtUri),
+        "urid" => Ok(FmtUrid),
+        "csv" => Ok(FmtCsv),
+        "tsv" => Ok(FmtTsv),
+        "sh" => Ok(FmtSh),
+        "base64" => Ok(FmtBase64),
+        "base64d" => Ok(FmtBase64d),
+        _ => Error(compile_err("@\(name) is not defined", line, col)),
     }
 }
 
 fn is_keyword_ident(name: String) -> bool {
-    name == "def"
-        || name == "if"
-        || name == "then"
-        || name == "elif"
-        || name == "else"
-        || name == "end"
-        || name == "and"
-        || name == "or"
-        || name == "as"
-        || name == "try"
-        || name == "catch"
-        || name == "reduce"
-        || name == "foreach"
-        || name == "label"
-        || name == "break"
-        || name == "import"
-        || name == "include"
-        || name == "module"
+    match name {
+        "def"
+            | "if"
+            | "then"
+            | "elif"
+            | "else"
+            | "end"
+            | "and"
+            | "or"
+            | "as"
+            | "try"
+            | "catch"
+            | "reduce"
+            | "foreach"
+            | "label"
+            | "break"
+            | "import"
+            | "include"
+            | "module" => true,
+        _ => false,
+    }
 }
 
 fn parse_interp(mut p: Parser, fmt: Option[FmtKind]) -> Result[u64, CompileError] {

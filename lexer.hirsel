@@ -157,49 +157,42 @@ fn lex_string_chunk(mut l: Lexer, is_cont: bool) -> Result[Token, CompileError] 
                 }
             }
             let _ = lex_bump(mut l)
-            if e == b'"' {
-                list.push(mut out, b'"')
-            } else if e == b'\\' {
-                list.push(mut out, b'\\')
-            } else if e == b'/' {
-                list.push(mut out, b'/')
-            } else if e == b'b' {
-                list.push(mut out, 0x08)
-            } else if e == b'f' {
-                list.push(mut out, 0x0C)
-            } else if e == b'n' {
-                list.push(mut out, b'\n')
-            } else if e == b'r' {
-                list.push(mut out, b'\r')
-            } else if e == b't' {
-                list.push(mut out, b'\t')
-            } else if e == b'u' {
-                let cp1 = lex_hex4(mut l)?
-                if cp1 >= 0xD800 && cp1 <= 0xDBFF {
-                    let is_pair = match (lex_peek(l), lex_peek_at(l, 1)) {
-                        (Some(b'\\'), Some(b'u')) => true,
-                        (None | Some(..), None | Some(..)) => false,
-                    }
-                    if is_pair {
-                        let _ = lex_bump(mut l)
-                        let _ = lex_bump(mut l)
-                        let cp2 = lex_hex4(mut l)?
-                        if cp2 >= 0xDC00 && cp2 <= 0xDFFF {
-                            let combined = 0x10000u32 + ((cp1 - 0xD800) << 10) + (cp2 - 0xDC00)
-                            push_codepoint(mut out, combined)
+            match e {
+                b'"' => list.push(mut out, b'"'),
+                b'\\' => list.push(mut out, b'\\'),
+                b'/' => list.push(mut out, b'/'),
+                b'b' => list.push(mut out, 0x08),
+                b'f' => list.push(mut out, 0x0C),
+                b'n' => list.push(mut out, b'\n'),
+                b'r' => list.push(mut out, b'\r'),
+                b't' => list.push(mut out, b'\t'),
+                b'u' => {
+                    let cp1 = lex_hex4(mut l)?
+                    if cp1 >= 0xD800 && cp1 <= 0xDBFF {
+                        let is_pair = match (lex_peek(l), lex_peek_at(l, 1)) {
+                            (Some(b'\\'), Some(b'u')) => true,
+                            (None | Some(..), None | Some(..)) => false,
+                        }
+                        if is_pair {
+                            let _ = lex_bump(mut l)
+                            let _ = lex_bump(mut l)
+                            let cp2 = lex_hex4(mut l)?
+                            if cp2 >= 0xDC00 && cp2 <= 0xDFFF {
+                                let combined = 0x10000u32 + ((cp1 - 0xD800) << 10) + (cp2 - 0xDC00)
+                                push_codepoint(mut out, combined)
+                            } else {
+                                push_codepoint(mut out, 0xFFFD)
+                            }
                         } else {
                             push_codepoint(mut out, 0xFFFD)
                         }
-                    } else {
+                    } else if cp1 >= 0xDC00 && cp1 <= 0xDFFF {
                         push_codepoint(mut out, 0xFFFD)
+                    } else {
+                        push_codepoint(mut out, cp1)
                     }
-                } else if cp1 >= 0xDC00 && cp1 <= 0xDFFF {
-                    push_codepoint(mut out, 0xFFFD)
-                } else {
-                    push_codepoint(mut out, cp1)
-                }
-            } else {
-                return Error(compile_err("Invalid escape", l.line, l.col))
+                },
+                _ => return Error(compile_err("Invalid escape", l.line, l.col)),
             }
         } else {
             let _ = lex_bump(mut l)
@@ -312,28 +305,30 @@ pub fn tokenize(src: String) -> Result[List[Token], CompileError] {
             let Some(c) = lex_peek(l) else {
                 break
             }
-            if c == b' ' || c == b'\t' || c == b'\n' || c == b'\r' {
-                let _ = lex_bump(mut l)
-            } else if c == b'#' {
-                while let Some(ch) = lex_peek(l) {
+            match c {
+                b' ' | b'\t' | b'\n' | b'\r' => {
                     let _ = lex_bump(mut l)
-                    if ch == b'\n' {
-                        break
-                    }
-                    if ch == b'\\' {
-                        if let Some(b'\n') = lex_peek(l) {
-                            let _ = lex_bump(mut l)
-                        } else if let (
-                            Some(b'\r'),
-                            Some(b'\n'),
-                        ) = (lex_peek(l), lex_peek_at(l, 1)) {
-                            let _ = lex_bump(mut l)
-                            let _ = lex_bump(mut l)
+                },
+                b'#' => {
+                    while let Some(ch) = lex_peek(l) {
+                        let _ = lex_bump(mut l)
+                        if ch == b'\n' {
+                            break
+                        }
+                        if ch == b'\\' {
+                            if let Some(b'\n') = lex_peek(l) {
+                                let _ = lex_bump(mut l)
+                            } else if let (
+                                Some(b'\r'),
+                                Some(b'\n'),
+                            ) = (lex_peek(l), lex_peek_at(l, 1)) {
+                                let _ = lex_bump(mut l)
+                                let _ = lex_bump(mut l)
+                            }
                         }
                     }
-                }
-            } else {
-                break
+                },
+                _ => break,
             }
         }
         let line = l.line
