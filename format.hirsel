@@ -5,6 +5,14 @@ pub fn val_tostring(v: Value) -> String {
     }
 }
 
+fn push_text(mut out: String, v: Value) {
+    if let Str(s) = v {
+        string.push(mut out, s)
+    } else {
+        string.push(mut out, format_compact(v))
+    }
+}
+
 fn format_html_str(s: String) -> String {
     let b = string.as_bytes(s)
     let n = list.len(b)

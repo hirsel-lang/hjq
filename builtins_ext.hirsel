@@ -426,22 +426,8 @@ fn emit_regex(
         }
     } else if name == "capture" {
         let ms = regex_find_all(mut re, hay)?
-        for mi in 0u64 .. list.len(ms) {
-            let m = view ms[mi]
-            let mut cap_obj = obj_empty()
-            for g in 1u64 .. re.group_count + 1 {
-                if let Some(nm) = view re.group_names[g - 1] {
-                    let gs = m.slots[g * 2]
-                    let ge = m.slots[g * 2 + 1]
-                    let v = if gs == RE_NONE || ge == RE_NONE {
-                        Null
-                    } else {
-                        Str(string.from(string.slice(hay, gs, ge)))
-                    }
-                    obj_set(mut cap_obj, clone(nm), take v)
-                }
-            }
-            let fl = emit(mut st, object(take cap_obj))?
+        for m in ms {
+            let fl = emit(mut st, capture_object(re, m, hay))?
             if fl != FlowNext {
                 return Ok(fl)
             }
@@ -471,11 +457,10 @@ fn emit_regex(
             }
         }
     } else {
-        let ms = regex_find_all(mut re, hay)?
         let mut last = 0u64
-        for mi in 0u64 .. list.len(ms) {
-            let piece = string.from(string.slice(hay, last, ms[mi].slots[0]))
-            last = ms[mi].slots[1]
+        for (start, end) in regex_spans(mut re, hay)? {
+            let piece = string.from(string.slice(hay, last, start))
+            last = end
             let fl = emit(mut st, Str(take piece))?
             if fl != FlowNext {
                 return Ok(fl)
@@ -499,6 +484,17 @@ fn eval_regex_sub(
     mut st: EvalState,
     emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits,
 ) -> Result[Flow, EvalError] waits {
+    if let ELitStr(text) = view prog.exprs[rep_expr] {
+        let mut out = string.new()
+        let mut last = 0u64
+        for (start, end) in regex_spans(mut re, input_str)? {
+            string.push(mut out, string.slice(input_str, last, start))
+            string.push(mut out, text)
+            last = end
+        }
+        string.push(mut out, string.slice(input_str, last, string.byte_len(input_str)))
+        return emit(mut st, Str(take out))
+    }
     let matches = regex_find_all(mut re, input_str)?
     if list.len(matches) == 0 {
         return emit(mut st, Str(clone(input_str)))
@@ -537,26 +533,23 @@ fn eval_regex_sub_rec(
         let m = view matches[midx]
         let ms = m.slots[0]
         let me = m.slots[1]
-        let mut cap_obj = obj_empty()
-        for g in 1u64 .. re.group_count + 1 {
-            if let Some(nm) = view re.group_names[g - 1] {
-                let gs = m.slots[g * 2]
-                let ge = m.slots[g * 2 + 1]
-                let v = if gs == RE_NONE || ge == RE_NONE {
-                    Null
-                } else {
-                    Str(string.from(string.slice(input_str, gs, ge)))
-                }
-                obj_set(mut cap_obj, clone(nm), take v)
+        let named = capture_object(re, m, input_str)
+        if prog.single[rep_expr] {
+            let Some(take value) = eval_single_opt(prog, rep_expr, named, env, mut st)? else {
+                return Ok(FlowNext)
             }
+            string.push(mut out, string.slice(input_str, last_byte, ms))
+            push_text(mut out, value)
+            last_byte = me
+            continue
         }
-        let rep_vals = eval_collect(prog, rep_expr, object(take cap_obj), env, mut st)?
+        let rep_vals = eval_collect(prog, rep_expr, named, env, mut st)?
         if list.len(rep_vals) == 0 {
             return Ok(FlowNext)
         }
         string.push(mut out, string.slice(input_str, last_byte, ms))
         if list.len(rep_vals) == 1 {
-            string.push(mut out, val_tostring(rep_vals[0]))
+            push_text(mut out, rep_vals[0])
             last_byte = me
             continue
         }
@@ -1203,14 +1196,13 @@ pub fn eval_builtin_ext(
                 let mut flags = parse_re_flags(fs)?
                 flags.global = true
                 let mut re = take_regex(mut st, ps, flags)?
-                let found = regex_find_all(mut re, hay)
+                let found = regex_spans(mut re, hay)
                 keep_regex(mut st, take re)
-                let ms = found?
                 let mut out: List[Value] = list.new()
                 let mut last = 0u64
-                for mi in 0u64 .. list.len(ms) {
-                    list.push(mut out, Str(string.from(string.slice(hay, last, ms[mi].slots[0]))))
-                    last = ms[mi].slots[1]
+                for (start, end) in found? {
+                    list.push(mut out, Str(string.from(string.slice(hay, last, start))))
+                    last = end
                 }
                 list.push(mut out, Str(string.from(string.slice(hay, last, string.byte_len(hay)))))
                 let fl = emit(mut st, array(take out))?

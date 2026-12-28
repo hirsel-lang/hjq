@@ -121,9 +121,17 @@ fn single_results(exprs: List[Expr]) -> List[bool] {
                 | EVar(_)
                 | ELoc(_) => true,
             ENeg(a) | EField(a, _, _) => single[a],
+            EInterp(_, parts) => list.all(
+                parts,
+                scoped fn(part: StrPart) -> bool {
+                    match part {
+                        PartLit(_) => true,
+                        PartExpr(id) => single[id],
+                    }
+                },
+            ),
             EBin(op, a, b) => op != OpAlt && single[a] && single[b],
             hjq.ERecurse
-                | hjq.EInterp(..)
                 | hjq.EFormat(..)
                 | hjq.EPipe(..)
                 | hjq.EComma(..)

@@ -983,6 +983,25 @@ fn eval_single_opt(
                 return Ok(Some(eval_binop_values(op, a, b)?))
             }
         },
+        EInterp(fmt, parts) => {
+            if prog.single[expr_id] {
+                let mut out = string.new()
+                for part in parts {
+                    match part {
+                        PartLit(lit) => string.push(mut out, lit),
+                        PartExpr(eid) => {
+                            let Some(
+                                take v,
+                            ) = eval_single_opt(prog, eid, input, env, mut st)? else {
+                                return Ok(None)
+                            }
+                            push_part(mut out, fmt, v)?
+                        },
+                    }
+                }
+                return Ok(Some(Str(take out)))
+            }
+        },
         EField(base, key, opt) => {
             if let EIdentity = view prog.exprs[base] {
                 return match val_index_field(input, key) {
@@ -1034,7 +1053,6 @@ fn eval_single_opt(
             }
         },
         hjq.ERecurse
-            | hjq.EInterp(..)
             | hjq.EFormat(..)
             | hjq.ELoc(..)
             | hjq.EPipe(..)
@@ -1138,45 +1156,67 @@ fn eval_recurse_val(
     }
 }
 
+// Adds the text of the parts from `start` to `prefix`. A part with several values gives a string
+// for each, in the order of its values.
 fn eval_interp_rec(
     prog: Program,
     fmt: Option[FmtKind],
     parts: List[StrPart],
-    idx: u64,
-    acc: String,
+    start: u64,
+    take prefix: String,
     input: Value,
     env: EnvRef,
     mut st: EvalState,
     emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits,
 ) -> Result[Flow, EvalError] waits {
-    if idx >= list.len(parts) {
-        return emit(mut st, Str(clone(acc)))
-    }
-    match view parts[idx] {
-        PartLit(lit) => {
-            let mut next = string.with_capacity(string.byte_len(acc) + string.byte_len(lit))
-            string.push(mut next, acc)
-            string.push(mut next, lit)
-            eval_interp_rec(prog, fmt, parts, idx + 1, next, input, env, mut st, emit)
-        },
-        PartExpr(eid) => {
-            let vals = eval_collect(prog, eid, input, env, mut st)?
-            for i in 0u64 .. list.len(vals) {
-                let piece = match fmt {
-                    Some(fk) => apply_format(fk, vals[i])?,
-                    None => val_tostring(vals[i]),
+    let mut out = take prefix
+    for idx in start .. list.len(parts) {
+        match view parts[idx] {
+            PartLit(lit) => string.push(mut out, lit),
+            PartExpr(eid) => {
+                if prog.single[eid] {
+                    let Some(take v) = eval_single_opt(prog, eid, input, env, mut st)? else {
+                        return Ok(FlowNext)
+                    }
+                    push_part(mut out, fmt, v)?
+                    continue
                 }
-                let mut next = string.with_capacity(string.byte_len(acc) + string.byte_len(piece))
-                string.push(mut next, acc)
-                string.push(mut next, piece)
-                let fl = eval_interp_rec(prog, fmt, parts, idx + 1, next, input, env, mut st, emit)?
-                if fl != FlowNext {
-                    return Ok(fl)
+                let vals = eval_collect(prog, eid, input, env, mut st)?
+                if list.len(vals) == 1 {
+                    push_part(mut out, fmt, vals[0])?
+                    continue
                 }
-            }
-            Ok(FlowNext)
-        },
+                for v in vals {
+                    let mut next = string.from(out)
+                    push_part(mut next, fmt, v)?
+                    let fl = eval_interp_rec(
+                        prog,
+                        fmt,
+                        parts,
+                        idx + 1,
+                        take next,
+                        input,
+                        env,
+                        mut st,
+                        emit,
+                    )?
+                    if fl != FlowNext {
+                        return Ok(fl)
+                    }
+                }
+                return Ok(FlowNext)
+            },
+        }
     }
+    emit(mut st, Str(take out))
+}
+
+fn push_part(mut out: String, fmt: Option[FmtKind], v: Value) -> Result[(), EvalError] {
+    match fmt {
+        Some(kind) => string.push(mut out, apply_format(kind, v)?),
+        None => push_text(mut out, v),
+    }
+    Ok(())
 }
 
 /// How many values `.[]` gives for `input`; 0 for any other expression.

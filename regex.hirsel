@@ -53,6 +53,7 @@ pub type CompiledRegex {
     engine: RegexEngine,
     group_count: u64,
     group_names: List[Option[String]],
+    named: ObjData,
     flags: ReFlags,
 }
 
@@ -346,6 +347,35 @@ fn extract_group_names(source: String, expected: u64, is_pcre: bool) -> List[Opt
     take names
 }
 
+// The object of a match's named groups, before any has a value.
+fn named_groups(names: List[Option[String]]) -> ObjData {
+    let mut out = obj_empty()
+    for name in names {
+        if let Some(held) = name {
+            obj_set(mut out, clone(held), Null)
+        }
+    }
+    take out
+}
+
+fn capture_object(re: CompiledRegex, m: ReMatch, hay: String) -> Value {
+    let mut out = obj_clone(re.named)
+    for g in 1u64 .. re.group_count + 1 {
+        if let Some(name) = view re.group_names[g - 1] {
+            if let Some(at) = obj_find(out, name) {
+                let start = m.slots[g * 2]
+                let end = m.slots[g * 2 + 1]
+                out.vals[at] = if start == RE_NONE || end == RE_NONE {
+                    Null
+                } else {
+                    Str(string.from(string.slice(hay, start, end)))
+                }
+            }
+        }
+    }
+    object(take out)
+}
+
 fn format_regex_error(source: String, err: regex.Error) -> String {
     match err {
         regex.TooBig(_) => "Invalid regex: pattern too large",
@@ -374,6 +404,7 @@ pub fn compile_regex(pattern: String, flags: ReFlags) -> Result[CompiledRegex, E
                 pattern: string.from(pattern),
                 engine: Fast(take re, take cache, take groups),
                 group_count: group_count,
+                named: named_groups(group_names),
                 group_names: take group_names,
                 flags: flags,
             ))
@@ -393,6 +424,7 @@ pub fn compile_regex(pattern: String, flags: ReFlags) -> Result[CompiledRegex, E
                         pattern: string.from(pattern),
                         engine: Backtrack(take bt, take scratch),
                         group_count: group_count,
+                        named: named_groups(group_names),
                         group_names: take group_names,
                         flags: flags,
                     ))
@@ -601,6 +633,35 @@ pub fn regex_find_all(mut re: CompiledRegex, hay_str: String) -> Result[List[ReM
                 }
             }
         },
+    }
+    Ok(take out)
+}
+
+// Where each match lies, for a caller that reads no groups.
+fn regex_spans(mut re: CompiledRegex, hay_str: String) -> Result[List[(u64, u64)], EvalError] {
+    let mut out: List[(u64, u64)] = list.new()
+    if let Fast(rx, mut cache, _) = re.engine {
+        let mut pos = 0u64
+        while let Some(m) = regex.find(rx, mut cache, hay_str, pos) {
+            if m.end > m.start || !re.flags.ignore_empty {
+                list.push(mut out, (m.start, m.end))
+                if !re.flags.global {
+                    break
+                }
+            }
+            if m.end > m.start {
+                pos = m.end
+                continue
+            }
+            let Some((_, next)) = string.next_scalar(hay_str, m.end) else {
+                break
+            }
+            pos = next
+        }
+        return Ok(take out)
+    }
+    for m in regex_find_all(mut re, hay_str)? {
+        list.push(mut out, (m.slots[0], m.slots[1]))
     }
     Ok(take out)
 }
