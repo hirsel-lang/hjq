@@ -549,9 +549,9 @@ pub fn eval_builtin(
     emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits,
 ) -> Result[Flow, EvalError] waits {
     let arity = list.len(args)
-    match string.as_bytes(name)[0] {
-        b'I' => {
-            if name == "INDEX" && arity == 2 {
+    match name {
+        "INDEX" => {
+            if arity == 2 {
                 let mut out = obj_empty()
                 let items = eval_collect(prog, args[0], input, env, mut st)?
                 for i in 0u64 .. list.len(items) {
@@ -561,7 +561,7 @@ pub fn eval_builtin(
                 }
                 return emit(mut st, object(take out))
             }
-            if name == "INDEX" && arity == 1 {
+            if arity == 1 {
                 let mut out = obj_empty()
                 match input {
                     Arr(xs) => {
@@ -584,7 +584,9 @@ pub fn eval_builtin(
                 }
                 return emit(mut st, object(take out))
             }
-            if name == "IN" && arity == 1 {
+        },
+        "IN" => {
+            if arity == 1 {
                 let mut found = false
                 let _ = eval_expr(
                     prog,
@@ -603,7 +605,7 @@ pub fn eval_builtin(
                 )?
                 return emit(mut st, Bool(found))
             }
-            if name == "IN" && arity == 2 {
+            if arity == 2 {
                 let hay = eval_collect(prog, args[1], input, env, mut st)?
                 let mut found = false
                 let _ = eval_expr(
@@ -625,8 +627,8 @@ pub fn eval_builtin(
                 return emit(mut st, Bool(found))
             }
         },
-        b'J' => {
-            if name == "JOIN" && arity == 2 {
+        "JOIN" => {
+            if arity == 2 {
                 let idx_v = eval_single(prog, args[0], input, env, mut st)?
                 let Obj(idx_obj) = idx_v else {
                     return Error(runtime_err("JOIN index must be an object"))
@@ -649,7 +651,7 @@ pub fn eval_builtin(
                 }
                 return emit(mut st, array(take out))
             }
-            if name == "JOIN" && (arity == 3 || arity == 4) {
+            if arity == 3 || arity == 4 {
                 let idx_v = eval_single(prog, args[0], input, env, mut st)?
                 let Obj(idx_obj) = idx_v else {
                     return Error(runtime_err("JOIN index must be an object"))
@@ -677,14 +679,16 @@ pub fn eval_builtin(
                 return Ok(FlowNext)
             }
         },
-        b'a' => {
-            if name == "arrays" && arity == 0 {
+        "arrays" => {
+            if arity == 0 {
                 if let Arr(_) = input {
                     return emit(mut st, val_clone(input))
                 }
                 return Ok(FlowNext)
             }
-            if name == "add" && arity == 0 {
+        },
+        "add" => {
+            if arity == 0 {
                 let Arr(xs) = input else {
                     return Error(runtime_err(
                         "Cannot iterate over \(val_type_name(input)) (\(val_preview(input)))",
@@ -698,7 +702,7 @@ pub fn eval_builtin(
                 }
                 return emit(mut st, take acc)
             }
-            if name == "add" && arity == 1 {
+            if arity == 1 {
                 let mut acc = Null
                 let fl = eval_expr(
                     prog,
@@ -718,7 +722,9 @@ pub fn eval_builtin(
                 }
                 return emit(mut st, take acc)
             }
-            if name == "any" && arity == 0 {
+        },
+        "any" => {
+            if arity == 0 {
                 let Arr(xs) = input else {
                     return Error(runtime_err(
                         "Cannot iterate over \(val_type_name(input)) (\(val_preview(input)))",
@@ -731,7 +737,7 @@ pub fn eval_builtin(
                 }
                 return emit(mut st, Bool(false))
             }
-            if name == "any" && arity == 1 {
+            if arity == 1 {
                 let Arr(xs) = input else {
                     return Error(runtime_err(
                         "Cannot iterate over \(val_type_name(input)) (\(val_preview(input)))",
@@ -763,7 +769,7 @@ pub fn eval_builtin(
                 }
                 return emit(mut st, Bool(false))
             }
-            if name == "any" && arity == 2 {
+            if arity == 2 {
                 let mut hit = false
                 let _ = eval_expr(
                     prog,
@@ -802,7 +808,9 @@ pub fn eval_builtin(
                 )?
                 return emit(mut st, Bool(hit))
             }
-            if name == "all" && arity == 0 {
+        },
+        "all" => {
+            if arity == 0 {
                 let Arr(xs) = input else {
                     return Error(runtime_err(
                         "Cannot iterate over \(val_type_name(input)) (\(val_preview(input)))",
@@ -815,7 +823,7 @@ pub fn eval_builtin(
                 }
                 return emit(mut st, Bool(true))
             }
-            if name == "all" && arity == 1 {
+            if arity == 1 {
                 let Arr(xs) = input else {
                     return Error(runtime_err(
                         "Cannot iterate over \(val_type_name(input)) (\(val_preview(input)))",
@@ -847,7 +855,7 @@ pub fn eval_builtin(
                 }
                 return emit(mut st, Bool(true))
             }
-            if name == "all" && arity == 2 {
+            if arity == 2 {
                 let mut failed = false
                 let _ = eval_expr(
                     prog,
@@ -887,8 +895,8 @@ pub fn eval_builtin(
                 return emit(mut st, Bool(!failed))
             }
         },
-        b'b' => {
-            if name == "builtins" && arity == 0 {
+        "builtins" => {
+            if arity == 0 {
                 let specs = all_builtin_specs()
                 let mut out: List[Value] = list.with_capacity(list.len(specs))
                 for i in 0u64 .. list.len(specs) {
@@ -896,13 +904,17 @@ pub fn eval_builtin(
                 }
                 return emit(mut st, array(take out))
             }
-            if name == "booleans" && arity == 0 {
+        },
+        "booleans" => {
+            if arity == 0 {
                 if let Bool(_) = input {
                     return emit(mut st, val_clone(input))
                 }
                 return Ok(FlowNext)
             }
-            if name == "bsearch" && arity == 1 {
+        },
+        "bsearch" => {
+            if arity == 1 {
                 let Arr(xs) = input else {
                     return Error(runtime_err(
                         "\(val_type_name(input)) (\(val_preview(input))) cannot be searched from",
@@ -944,8 +956,8 @@ pub fn eval_builtin(
                 return Ok(FlowNext)
             }
         },
-        b'c' => {
-            if name == "contains" && arity == 1 {
+        "contains" => {
+            if arity == 1 {
                 let bs = eval_collect(prog, args[0], input, env, mut st)?
                 for i in 0u64 .. list.len(bs) {
                     match val_contains(input, bs[i]) {
@@ -960,7 +972,9 @@ pub fn eval_builtin(
                 }
                 return Ok(FlowNext)
             }
-            if name == "combinations" && arity == 0 {
+        },
+        "combinations" => {
+            if arity == 0 {
                 let Arr(xs) = input else {
                     return Error(runtime_err("combinations requires an array of arrays"))
                 }
@@ -974,7 +988,7 @@ pub fn eval_builtin(
                 let mut acc: List[Value] = list.new()
                 return emit_combinations_rec(arrays, 0, mut acc, mut st, emit)
             }
-            if name == "combinations" && arity == 1 {
+            if arity == 1 {
                 let Arr(xs) = input else {
                     return Error(runtime_err("combinations/1 requires an array"))
                 }
@@ -1001,15 +1015,17 @@ pub fn eval_builtin(
                 return Ok(FlowNext)
             }
         },
-        b'd' => {
-            if name == "debug" && arity == 0 {
+        "debug" => {
+            if arity == 0 {
                 return emit(mut st, val_clone(input))
             }
-            if name == "debug" && arity == 1 {
+            if arity == 1 {
                 let _ = eval_collect(prog, args[0], input, env, mut st)?
                 return emit(mut st, val_clone(input))
             }
-            if name == "delpaths" && arity == 1 {
+        },
+        "delpaths" => {
+            if arity == 1 {
                 let psvals = eval_collect(prog, args[0], input, env, mut st)?
                 for i in 0u64 .. list.len(psvals) {
                     let Arr(plist) = view psvals[i] else {
@@ -1023,7 +1039,9 @@ pub fn eval_builtin(
                 }
                 return Ok(FlowNext)
             }
-            if name == "del" && arity == 1 {
+        },
+        "del" => {
+            if arity == 1 {
                 let paths = eval_paths_collect(prog, args[0], input, env, mut st)?
                 let mut pvals: List[Value] = list.with_capacity(list.len(paths))
                 for i in 0u64 .. list.len(paths) {
@@ -1033,26 +1051,30 @@ pub fn eval_builtin(
                 return emit(mut st, take res)
             }
         },
-        b'e' => {
-            if name == "empty" && arity == 0 {
+        "empty" => {
+            if arity == 0 {
                 return Ok(FlowNext)
             }
-            if name == "error" && arity == 0 {
+        },
+        "error" => {
+            if arity == 0 {
                 return Error(RuntimeErr(val_clone(input)))
             }
-            if name == "error" && arity == 1 {
+            if arity == 1 {
                 let vals = eval_collect(prog, args[0], input, env, mut st)?
                 if list.len(vals) == 0 {
                     return Ok(FlowNext)
                 }
                 return Error(RuntimeErr(val_clone(vals[0])))
             }
-            if name == "env" && arity == 0 {
+        },
+        "env" => {
+            if arity == 0 {
                 return emit(mut st, object(obj_empty()))
             }
         },
-        b'f' => {
-            if name == "finites" && arity == 0 {
+        "finites" => {
+            if arity == 0 {
                 if let Num(x, _) = input {
                     if float.is_finite(x) {
                         return emit(mut st, val_clone(input))
@@ -1060,7 +1082,9 @@ pub fn eval_builtin(
                 }
                 return Ok(FlowNext)
             }
-            if name == "from_entries" && arity == 0 {
+        },
+        "from_entries" => {
+            if arity == 0 {
                 let Arr(xs) = input else {
                     return Error(runtime_err(
                         "Cannot iterate over \(val_type_name(input)) (\(val_preview(input)))",
@@ -1100,7 +1124,9 @@ pub fn eval_builtin(
                 }
                 return emit(mut st, object(take out))
             }
-            if name == "flatten" && arity == 1 {
+        },
+        "flatten" => {
+            if arity == 1 {
                 let Arr(xs) = input else {
                     return Error(runtime_err(
                         "Cannot iterate over \(val_type_name(input)) (\(val_preview(input)))",
@@ -1124,11 +1150,13 @@ pub fn eval_builtin(
                 }
                 return Ok(FlowNext)
             }
-            if name == "first" && arity == 0 {
+        },
+        "first" => {
+            if arity == 0 {
                 let v = val_index_dynamic(input, number(0.0))?
                 return emit(mut st, take v)
             }
-            if name == "first" && arity == 1 {
+            if arity == 1 {
                 let mut emitted = false
                 let fl = eval_expr(
                     prog,
@@ -1155,8 +1183,8 @@ pub fn eval_builtin(
                 return Ok(fl)
             }
         },
-        b'g' => {
-            if name == "getpath" && arity == 1 {
+        "getpath" => {
+            if arity == 1 {
                 let pvals = eval_collect(prog, args[0], input, env, mut st)?
                 for i in 0u64 .. list.len(pvals) {
                     let Arr(segs) = view pvals[i] else {
@@ -1171,14 +1199,16 @@ pub fn eval_builtin(
                 return Ok(FlowNext)
             }
         },
-        b'h' => {
-            if name == "halt" && arity == 0 {
+        "halt" => {
+            if arity == 0 {
                 return Ok(FlowHalt(0))
             }
-            if name == "halt_error" && arity == 0 {
+        },
+        "halt_error" => {
+            if arity == 0 {
                 return Error(HaltErr(5, Some(val_clone(input))))
             }
-            if name == "halt_error" && arity == 1 {
+            if arity == 1 {
                 let nv = eval_single(prog, args[0], input, env, mut st)?
                 let code: u8 = match nv {
                     Num(x, _) => int.truncate(clamp_to_i64(x)),
@@ -1186,10 +1216,14 @@ pub fn eval_builtin(
                 }
                 return Error(HaltErr(code, Some(val_clone(input))))
             }
-            if (name == "have_decnum" || name == "have_literal_numbers") && arity == 0 {
+        },
+        "have_decnum" | "have_literal_numbers" => {
+            if arity == 0 {
                 return emit(mut st, Bool(true))
             }
-            if name == "has" && arity == 1 {
+        },
+        "has" => {
+            if arity == 1 {
                 let keys = eval_collect(prog, args[0], input, env, mut st)?
                 for i in 0u64 .. list.len(keys) {
                     let res = match (view input, view keys[i]) {
@@ -1226,14 +1260,16 @@ pub fn eval_builtin(
                 return Ok(FlowNext)
             }
         },
-        b'i' => {
-            if name == "input" && arity == 0 {
+        "input" => {
+            if arity == 0 {
                 let Some(take v) = pull_input(mut st.cursor)? else {
                     return Error(runtime_err("break"))
                 }
                 return emit(mut st, take v)
             }
-            if name == "inputs" && arity == 0 {
+        },
+        "inputs" => {
+            if arity == 0 {
                 while let Some(take v) = pull_input(mut st.cursor)? {
                     let fl = emit(mut st, take v)?
                     if fl != FlowNext {
@@ -1242,24 +1278,32 @@ pub fn eval_builtin(
                 }
                 return Ok(FlowNext)
             }
-            if name == "input_line_number" && arity == 0 {
+        },
+        "input_line_number" => {
+            if arity == 0 {
                 let line = input_line(st.cursor)
                 return emit(mut st, number(float.from_int(line)))
             }
-            if name == "input_filename" && arity == 0 {
+        },
+        "input_filename" => {
+            if arity == 0 {
                 let filename = match view st.cursor.filename {
                     Some(f) => Str(clone(f)),
                     None => Null,
                 }
                 return emit(mut st, take filename)
             }
-            if name == "iterables" && arity == 0 {
+        },
+        "iterables" => {
+            if arity == 0 {
                 match input {
                     Arr(_) | Obj(_) => return emit(mut st, val_clone(input)),
                     hjq.Null | hjq.Bool(..) | hjq.Num(..) | hjq.Str(..) => return Ok(FlowNext),
                 }
             }
-            if name == "isnan" && arity == 0 {
+        },
+        "isnan" => {
+            if arity == 0 {
                 return match input {
                     Num(x, _) => emit(mut st, Bool(float.is_nan(x))),
                     hjq.Null
@@ -1269,7 +1313,9 @@ pub fn eval_builtin(
                         | hjq.Obj(..) => emit(mut st, Bool(false)),
                 }
             }
-            if name == "isinfinite" && arity == 0 {
+        },
+        "isinfinite" => {
+            if arity == 0 {
                 return match input {
                     Num(x, _) => emit(mut st, Bool(float.is_infinite(x))),
                     hjq.Null
@@ -1279,7 +1325,9 @@ pub fn eval_builtin(
                         | hjq.Obj(..) => emit(mut st, Bool(false)),
                 }
             }
-            if name == "isfinite" && arity == 0 {
+        },
+        "isfinite" => {
+            if arity == 0 {
                 return match input {
                     Num(x, _) => emit(mut st, Bool(float.is_finite(x))),
                     hjq.Null
@@ -1289,7 +1337,9 @@ pub fn eval_builtin(
                         | hjq.Obj(..) => emit(mut st, Bool(false)),
                 }
             }
-            if name == "isnormal" && arity == 0 {
+        },
+        "isnormal" => {
+            if arity == 0 {
                 return match input {
                     Num(x, _) => emit(mut st, Bool(float.is_normal(x))),
                     hjq.Null
@@ -1299,10 +1349,14 @@ pub fn eval_builtin(
                         | hjq.Obj(..) => emit(mut st, Bool(false)),
                 }
             }
-            if name == "infinite" && arity == 0 {
+        },
+        "infinite" => {
+            if arity == 0 {
                 return emit(mut st, number(f64_inf()))
             }
-            if name == "in" && arity == 1 {
+        },
+        "in" => {
+            if arity == 1 {
                 let containers = eval_collect(prog, args[0], input, env, mut st)?
                 for i in 0u64 .. list.len(containers) {
                     let res = match (view containers[i], view input) {
@@ -1338,7 +1392,9 @@ pub fn eval_builtin(
                 }
                 return Ok(FlowNext)
             }
-            if name == "inside" && arity == 1 {
+        },
+        "inside" => {
+            if arity == 1 {
                 let bs = eval_collect(prog, args[0], input, env, mut st)?
                 for i in 0u64 .. list.len(bs) {
                     match val_contains(bs[i], input) {
@@ -1353,7 +1409,9 @@ pub fn eval_builtin(
                 }
                 return Ok(FlowNext)
             }
-            if name == "isempty" && arity == 1 {
+        },
+        "isempty" => {
+            if arity == 1 {
                 let mut saw = false
                 let fl = eval_expr(
                     prog,
@@ -1372,8 +1430,8 @@ pub fn eval_builtin(
                 return emit(mut st, Bool(!saw))
             }
         },
-        b'k' => {
-            if name == "keys" && arity == 0 {
+        "keys" => {
+            if arity == 0 {
                 return match input {
                     Arr(xs) => {
                         let n = list.len(xs)
@@ -1401,7 +1459,9 @@ pub fn eval_builtin(
                     )),
                 }
             }
-            if name == "keys_unsorted" && arity == 0 {
+        },
+        "keys_unsorted" => {
+            if arity == 0 {
                 return match input {
                     Arr(xs) => {
                         let n = list.len(xs)
@@ -1430,8 +1490,8 @@ pub fn eval_builtin(
                 }
             }
         },
-        b'l' => {
-            if name == "length" && arity == 0 {
+        "length" => {
+            if arity == 0 {
                 return match input {
                     Null => emit(mut st, number(0.0)),
                     Str(s) => emit(mut st, number(float.from_int(str_char_len(s)))),
@@ -1441,11 +1501,13 @@ pub fn eval_builtin(
                     Bool(_) => Error(runtime_err("boolean (\(val_preview(input))) has no length")),
                 }
             }
-            if name == "last" && arity == 0 {
+        },
+        "last" => {
+            if arity == 0 {
                 let v = val_index_dynamic(input, number(-1.0))?
                 return emit(mut st, take v)
             }
-            if name == "last" && arity == 1 {
+            if arity == 1 {
                 let mut last_v: Option[Value] = None
                 let fl = eval_expr(
                     prog,
@@ -1466,7 +1528,9 @@ pub fn eval_builtin(
                     None => Ok(FlowNext),
                 }
             }
-            if name == "limit" && arity == 2 {
+        },
+        "limit" => {
+            if arity == 2 {
                 let ns = eval_collect(prog, args[0], input, env, mut st)?
                 for i in 0u64 .. list.len(ns) {
                     let Num(x, _) = view ns[i] else {
@@ -1515,13 +1579,15 @@ pub fn eval_builtin(
                 }
                 return Ok(FlowNext)
             }
-            if name == "leaf_paths" && arity == 0 {
+        },
+        "leaf_paths" => {
+            if arity == 0 {
                 let mut path: List[Value] = list.new()
                 return emit_all_paths(input, mut path, true, prog, None, env, mut st, emit)
             }
         },
-        b'm' => {
-            if name == "map" && arity == 1 {
+        "map" => {
+            if arity == 1 {
                 let mut out: List[Value] = list.new()
                 match input {
                     Arr(xs) => {
@@ -1575,7 +1641,9 @@ pub fn eval_builtin(
                     },
                 }
             }
-            if name == "map_values" && arity == 1 {
+        },
+        "map_values" => {
+            if arity == 1 {
                 match input {
                     Arr(xs) => {
                         let mut out: List[Value] = list.with_capacity(list.len(xs))
@@ -1638,7 +1706,9 @@ pub fn eval_builtin(
                     },
                 }
             }
-            if name == "min" && arity == 0 {
+        },
+        "min" => {
+            if arity == 0 {
                 let Arr(xs) = input else {
                     return Error(runtime_err("Cannot find min of \(val_type_name(input))"))
                 }
@@ -1657,7 +1727,9 @@ pub fn eval_builtin(
                 }
                 return emit(mut st, val_clone(xs[best]))
             }
-            if name == "min_by" && arity == 1 {
+        },
+        "min_by" => {
+            if arity == 1 {
                 let Arr(xs) = input else {
                     return Error(runtime_err("Cannot find min_by of \(val_type_name(input))"))
                 }
@@ -1677,7 +1749,9 @@ pub fn eval_builtin(
                 }
                 return emit(mut st, val_clone(xs[best]))
             }
-            if name == "max" && arity == 0 {
+        },
+        "max" => {
+            if arity == 0 {
                 let Arr(xs) = input else {
                     return Error(runtime_err("Cannot find max of \(val_type_name(input))"))
                 }
@@ -1696,7 +1770,9 @@ pub fn eval_builtin(
                 }
                 return emit(mut st, val_clone(xs[best]))
             }
-            if name == "max_by" && arity == 1 {
+        },
+        "max_by" => {
+            if arity == 1 {
                 let Arr(xs) = input else {
                     return Error(runtime_err("Cannot find max_by of \(val_type_name(input))"))
                 }
@@ -1717,17 +1793,21 @@ pub fn eval_builtin(
                 return emit(mut st, val_clone(xs[best]))
             }
         },
-        b'n' => {
-            if name == "not" && arity == 0 {
+        "not" => {
+            if arity == 0 {
                 return emit(mut st, Bool(!val_truthy(input)))
             }
-            if name == "numbers" && arity == 0 {
+        },
+        "numbers" => {
+            if arity == 0 {
                 if let Num(_, _) = input {
                     return emit(mut st, val_clone(input))
                 }
                 return Ok(FlowNext)
             }
-            if name == "normals" && arity == 0 {
+        },
+        "normals" => {
+            if arity == 0 {
                 if let Num(x, _) = input {
                     if float.is_normal(x) {
                         return emit(mut st, val_clone(input))
@@ -1735,16 +1815,22 @@ pub fn eval_builtin(
                 }
                 return Ok(FlowNext)
             }
-            if name == "nulls" && arity == 0 {
+        },
+        "nulls" => {
+            if arity == 0 {
                 if let Null = input {
                     return emit(mut st, Null)
                 }
                 return Ok(FlowNext)
             }
-            if name == "nan" && arity == 0 {
+        },
+        "nan" => {
+            if arity == 0 {
                 return emit(mut st, number(f64_nan()))
             }
-            if name == "nth" && arity == 1 {
+        },
+        "nth" => {
+            if arity == 1 {
                 let ns = eval_collect(prog, args[0], input, env, mut st)?
                 for i in 0u64 .. list.len(ns) {
                     let v = val_index_dynamic(input, ns[i])?
@@ -1755,7 +1841,7 @@ pub fn eval_builtin(
                 }
                 return Ok(FlowNext)
             }
-            if name == "nth" && arity == 2 {
+            if arity == 2 {
                 let ns = eval_collect(prog, args[0], input, env, mut st)?
                 for i in 0u64 .. list.len(ns) {
                     let Num(x, _) = view ns[i] else {
@@ -1801,16 +1887,16 @@ pub fn eval_builtin(
                 return Ok(FlowNext)
             }
         },
-        b'o' => {
-            if name == "objects" && arity == 0 {
+        "objects" => {
+            if arity == 0 {
                 if let Obj(_) = input {
                     return emit(mut st, val_clone(input))
                 }
                 return Ok(FlowNext)
             }
         },
-        b'p' => {
-            if name == "path" && arity == 1 {
+        "path" => {
+            if arity == 1 {
                 let paths = eval_paths_collect(prog, args[0], input, env, mut st)?
                 for i in 0u64 .. list.len(paths) {
                     let fl = emit(mut st, array(val_clone_list(paths[i])))?
@@ -1820,11 +1906,13 @@ pub fn eval_builtin(
                 }
                 return Ok(FlowNext)
             }
-            if name == "paths" && arity == 0 {
+        },
+        "paths" => {
+            if arity == 0 {
                 let mut path: List[Value] = list.new()
                 return emit_all_paths(input, mut path, false, prog, None, env, mut st, emit)
             }
-            if name == "paths" && arity == 1 {
+            if arity == 1 {
                 let mut path: List[Value] = list.new()
                 return emit_all_paths(
                     input,
@@ -1837,7 +1925,9 @@ pub fn eval_builtin(
                     emit,
                 )
             }
-            if name == "pick" && arity == 1 {
+        },
+        "pick" => {
+            if arity == 1 {
                 let paths = eval_paths_collect(prog, args[0], input, env, mut st)?
                 let mut out = Null
                 for i in 0u64 .. list.len(paths) {
@@ -1847,8 +1937,8 @@ pub fn eval_builtin(
                 return emit(mut st, take out)
             }
         },
-        b'r' => {
-            if name == "reverse" && arity == 0 {
+        "reverse" => {
+            if arity == 0 {
                 let Arr(xs) = input else {
                     return Error(runtime_err("Cannot index \(val_type_name(input)) with number"))
                 }
@@ -1861,7 +1951,9 @@ pub fn eval_builtin(
                 }
                 return emit(mut st, array(take out))
             }
-            if name == "range" && arity == 1 {
+        },
+        "range" => {
+            if arity == 1 {
                 let ends = eval_collect(prog, args[0], input, env, mut st)?
                 for ei in 0u64 .. list.len(ends) {
                     let Num(upto, _) = view ends[ei] else {
@@ -1878,7 +1970,7 @@ pub fn eval_builtin(
                 }
                 return Ok(FlowNext)
             }
-            if name == "range" && arity == 2 {
+            if arity == 2 {
                 let starts = eval_collect(prog, args[0], input, env, mut st)?
                 let ends = eval_collect(prog, args[1], input, env, mut st)?
                 for si in 0u64 .. list.len(starts) {
@@ -1898,7 +1990,7 @@ pub fn eval_builtin(
                 }
                 return Ok(FlowNext)
             }
-            if name == "range" && arity == 3 {
+            if arity == 3 {
                 let starts = eval_collect(prog, args[0], input, env, mut st)?
                 let ends = eval_collect(prog, args[1], input, env, mut st)?
                 let steps = eval_collect(prog, args[2], input, env, mut st)?
@@ -1938,7 +2030,9 @@ pub fn eval_builtin(
                 }
                 return Ok(FlowNext)
             }
-            if name == "repeat" && arity == 1 {
+        },
+        "repeat" => {
+            if arity == 1 {
                 let mut cur = val_clone(input)
                 loop {
                     let nexts = match eval_collect(prog, args[0], cur, env, mut st) {
@@ -1958,7 +2052,9 @@ pub fn eval_builtin(
                     cur = val_clone(nexts[0])
                 }
             }
-            if (name == "recurse" || name == "recurse_down") && arity == 0 {
+        },
+        "recurse" | "recurse_down" => {
+            if arity == 0 {
                 return eval_recurse_val(input, mut st, emit)
             }
             if name == "recurse" && arity == 1 {
@@ -1968,8 +2064,8 @@ pub fn eval_builtin(
                 return eval_recurse_custom(prog, args[0], Some(args[1]), input, env, mut st, emit)
             }
         },
-        b's' => {
-            if name == "select" && arity == 1 {
+        "select" => {
+            if arity == 1 {
                 if prog.single[args[0]] {
                     if let Some(cv) = eval_single_opt(prog, args[0], input, env, mut st)? {
                         if val_truthy(cv) {
@@ -1993,13 +2089,17 @@ pub fn eval_builtin(
                     },
                 )
             }
-            if name == "strings" && arity == 0 {
+        },
+        "strings" => {
+            if arity == 0 {
                 if let Str(_) = input {
                     return emit(mut st, val_clone(input))
                 }
                 return Ok(FlowNext)
             }
-            if name == "scalars" && arity == 0 {
+        },
+        "scalars" => {
+            if arity == 0 {
                 match input {
                     Arr(_) | Obj(_) => return Ok(FlowNext),
                     hjq.Null
@@ -2008,7 +2108,9 @@ pub fn eval_builtin(
                         | hjq.Str(..) => return emit(mut st, val_clone(input)),
                 }
             }
-            if name == "sort" && arity == 0 {
+        },
+        "sort" => {
+            if arity == 0 {
                 let Arr(xs) = input else {
                     return Error(runtime_err(
                         "\(val_type_name(input)) (\(val_preview(input))) cannot be sorted, as it is not an array",
@@ -2033,7 +2135,9 @@ pub fn eval_builtin(
                 }
                 return emit(mut st, array(take out))
             }
-            if name == "skip" && arity == 2 {
+        },
+        "skip" => {
+            if arity == 2 {
                 let ns = eval_collect(prog, args[0], input, env, mut st)?
                 for i in 0u64 .. list.len(ns) {
                     let Num(x, _) = view ns[i] else {
@@ -2069,7 +2173,9 @@ pub fn eval_builtin(
                 }
                 return Ok(FlowNext)
             }
-            if name == "setpath" && arity == 2 {
+        },
+        "setpath" => {
+            if arity == 2 {
                 let pvals = eval_collect(prog, args[0], input, env, mut st)?
                 let vvals = eval_collect(prog, args[1], input, env, mut st)?
                 for pi in 0u64 .. list.len(pvals) {
@@ -2087,11 +2193,13 @@ pub fn eval_builtin(
                 return Ok(FlowNext)
             }
         },
-        b't' => {
-            if name == "type" && arity == 0 {
+        "type" => {
+            if arity == 0 {
                 return emit(mut st, Str(val_type_name(input)))
             }
-            if name == "to_entries" && arity == 0 {
+        },
+        "to_entries" => {
+            if arity == 0 {
                 return match input {
                     Obj(o) => {
                         let n = list.len(o.vals)
@@ -2125,7 +2233,9 @@ pub fn eval_builtin(
                     )),
                 }
             }
-            if name == "transpose" && arity == 0 {
+        },
+        "transpose" => {
+            if arity == 0 {
                 let Arr(rows) = input else {
                     return Error(runtime_err("Cannot transpose \(val_type_name(input))"))
                 }
@@ -2155,8 +2265,8 @@ pub fn eval_builtin(
                 return emit(mut st, array(take out))
             }
         },
-        b'u' => {
-            if name == "utf8bytelength" && arity == 0 {
+        "utf8bytelength" => {
+            if arity == 0 {
                 return match input {
                     Str(s) => emit(mut st, number(float.from_int(string.byte_len(s)))),
                     hjq.Null
@@ -2170,7 +2280,9 @@ pub fn eval_builtin(
                     )),
                 }
             }
-            if name == "unique" && arity == 0 {
+        },
+        "unique" => {
+            if arity == 0 {
                 let Arr(xs) = input else {
                     return Error(runtime_err(
                         "\(val_type_name(input)) (\(val_preview(input))) cannot be sorted, as it is not an array",
@@ -2210,7 +2322,9 @@ pub fn eval_builtin(
                 }
                 return emit(mut st, array(take out))
             }
-            if name == "until" && arity == 2 {
+        },
+        "until" => {
+            if arity == 2 {
                 let mut cur = val_clone(input)
                 loop {
                     let cv = eval_single(prog, args[0], cur, env, mut st)?
@@ -2225,16 +2339,16 @@ pub fn eval_builtin(
                 }
             }
         },
-        b'v' => {
-            if name == "values" && arity == 0 {
+        "values" => {
+            if arity == 0 {
                 if let Null = input {
                     return Ok(FlowNext)
                 }
                 return emit(mut st, val_clone(input))
             }
         },
-        b'w' => {
-            if name == "with_entries" && arity == 1 {
+        "with_entries" => {
+            if arity == 1 {
                 let Obj(o) = input else {
                     return Error(runtime_err(
                         "\(val_type_name(input)) (\(val_preview(input))) has no keys",
@@ -2282,7 +2396,9 @@ pub fn eval_builtin(
                 }
                 return emit(mut st, object(take out))
             }
-            if name == "while" && arity == 2 {
+        },
+        "while" => {
+            if arity == 2 {
                 let mut cur = val_clone(input)
                 loop {
                     let cv = eval_single(prog, args[0], cur, env, mut st)?
@@ -2301,7 +2417,9 @@ pub fn eval_builtin(
                 }
                 return Ok(FlowNext)
             }
-            if name == "walk" && arity == 1 {
+        },
+        "walk" => {
+            if arity == 1 {
                 return eval_walk(prog, args[0], input, env, mut st, emit)
             }
         },

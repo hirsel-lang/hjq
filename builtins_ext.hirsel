@@ -589,9 +589,9 @@ pub fn eval_builtin_ext(
     emit: scoped fn(mut st: EvalState, take v: Value) -> Result[Flow, EvalError] waits,
 ) -> Result[Flow, EvalError] waits {
     let arity = list.len(args)
-    match string.as_bytes(name)[0] {
-        b'a' => {
-            if name == "ascii_downcase" && arity == 0 {
+    match name {
+        "ascii_downcase" => {
+            if arity == 0 {
                 let Str(s) = input else {
                     return Error(runtime_err("ascii_downcase requires a string"))
                 }
@@ -599,7 +599,9 @@ pub fn eval_builtin_ext(
                 string.make_ascii_lower(mut out)
                 return emit(mut st, Str(take out))
             }
-            if name == "ascii_upcase" && arity == 0 {
+        },
+        "ascii_upcase" => {
+            if arity == 0 {
                 let Str(s) = input else {
                     return Error(runtime_err("ascii_upcase requires a string"))
                 }
@@ -607,7 +609,9 @@ pub fn eval_builtin_ext(
                 string.make_ascii_upper(mut out)
                 return emit(mut st, Str(take out))
             }
-            if name == "abs" && arity == 0 {
+        },
+        "abs" => {
+            if arity == 0 {
                 return match input {
                     Num(x, text) => emit(mut st, Num(float.abs(x), clone(text))),
                     Null => emit(mut st, Null),
@@ -618,8 +622,8 @@ pub fn eval_builtin_ext(
                 }
             }
         },
-        b'e' => {
-            if name == "explode" && arity == 0 {
+        "explode" => {
+            if arity == 0 {
                 let Str(s) = input else {
                     return Error(runtime_err("explode input must be a string"))
                 }
@@ -631,7 +635,9 @@ pub fn eval_builtin_ext(
                 }
                 return emit(mut st, array(take out))
             }
-            if name == "endswith" && arity == 1 {
+        },
+        "endswith" => {
+            if arity == 1 {
                 let Str(s) = input else {
                     return Error(runtime_err("endswith() requires string inputs"))
                 }
@@ -648,8 +654,8 @@ pub fn eval_builtin_ext(
                 return Ok(FlowNext)
             }
         },
-        b'f' => {
-            if name == "fromjson" && arity == 0 {
+        "fromjson" => {
+            if arity == 0 {
                 let Str(s) = input else {
                     return Error(runtime_err(
                         "\(val_type_name(input)) (\(val_preview(input))) cannot be parsed as JSON",
@@ -660,7 +666,9 @@ pub fn eval_builtin_ext(
                     Error(take msg) => return Error(runtime_err(msg)),
                 }
             }
-            if name == "fma" && arity == 3 {
+        },
+        "fma" => {
+            if arity == 3 {
                 let xs = eval_collect(prog, args[0], input, env, mut st)?
                 let ys = eval_collect(prog, args[1], input, env, mut st)?
                 let zs = eval_collect(prog, args[2], input, env, mut st)?
@@ -683,7 +691,9 @@ pub fn eval_builtin_ext(
                 }
                 return Ok(FlowNext)
             }
-            if (name == "fromdate" || name == "fromdateiso8601") && arity == 0 {
+        },
+        "fromdate" | "fromdateiso8601" => {
+            if arity == 0 {
                 let Str(s) = input else {
                     return Error(runtime_err("fromdate requires a string"))
                 }
@@ -691,8 +701,8 @@ pub fn eval_builtin_ext(
                 return emit(mut st, number(ep))
             }
         },
-        b'i' => {
-            if name == "implode" && arity == 0 {
+        "implode" => {
+            if arity == 0 {
                 let Arr(xs) = input else {
                     return Error(runtime_err("implode input must be an array"))
                 }
@@ -712,8 +722,8 @@ pub fn eval_builtin_ext(
                 return emit(mut st, Str(take out))
             }
         },
-        b'j' => {
-            if name == "join" && arity == 1 {
+        "join" => {
+            if arity == 1 {
                 let Arr(xs) = input else {
                     return Error(runtime_err(
                         "Cannot iterate over \(val_type_name(input)) (\(val_preview(input)))",
@@ -756,8 +766,8 @@ pub fn eval_builtin_ext(
                 return Ok(FlowNext)
             }
         },
-        b'l' => {
-            if name == "ltrimstr" && arity == 1 {
+        "ltrimstr" => {
+            if arity == 1 {
                 let prefs = eval_collect(prog, args[0], input, env, mut st)?
                 for i in 0u64 .. list.len(prefs) {
                     let out_v = match (view input, view prefs[i]) {
@@ -787,15 +797,17 @@ pub fn eval_builtin_ext(
                 }
                 return Ok(FlowNext)
             }
-            if name == "ltrim" && arity == 0 {
+        },
+        "ltrim" => {
+            if arity == 0 {
                 let Str(s) = input else {
                     return Error(runtime_err("ltrim input must be a string"))
                 }
                 return emit(mut st, Str(trim_str(s, true, false)))
             }
         },
-        b'm' => {
-            if name == "mktime" && arity == 0 {
+        "mktime" => {
+            if arity == 0 {
                 let Arr(xs) = input else {
                     return Error(runtime_err("mktime requires array inputs"))
                 }
@@ -833,8 +845,8 @@ pub fn eval_builtin_ext(
                 return emit(mut st, number(float.from_int(total_secs)))
             }
         },
-        b'r' => {
-            if name == "rtrimstr" && arity == 1 {
+        "rtrimstr" => {
+            if arity == 1 {
                 let sufs = eval_collect(prog, args[0], input, env, mut st)?
                 for i in 0u64 .. list.len(sufs) {
                     let out_v = match (view input, view sufs[i]) {
@@ -864,15 +876,17 @@ pub fn eval_builtin_ext(
                 }
                 return Ok(FlowNext)
             }
-            if name == "rtrim" && arity == 0 {
+        },
+        "rtrim" => {
+            if arity == 0 {
                 let Str(s) = input else {
                     return Error(runtime_err("rtrim input must be a string"))
                 }
                 return emit(mut st, Str(trim_str(s, false, true)))
             }
         },
-        b's' => {
-            if name == "split" && arity == 1 {
+        "split" => {
+            if arity == 1 {
                 let Str(s) = input else {
                     return Error(runtime_err("split input and separator must be strings"))
                 }
@@ -888,7 +902,53 @@ pub fn eval_builtin_ext(
                 }
                 return Ok(FlowNext)
             }
-            if name == "startswith" && arity == 1 {
+            if arity == 2 {
+                let Str(hay) = input else {
+                    return Error(runtime_err("split input must be a string"))
+                }
+                let pats = eval_collect(prog, args[0], input, env, mut st)?
+                let fvs = eval_collect(prog, args[1], input, env, mut st)?
+                for pi in 0u64 .. list.len(pats) {
+                    let Str(ps) = view pats[pi] else {
+                        return Error(runtime_err("split regex must be a string"))
+                    }
+                    for fi in 0u64 .. list.len(fvs) {
+                        let fs = match view fvs[fi] {
+                            Str(s) => clone(s),
+                            Null => string.new(),
+                            hjq.Bool(..)
+                                | hjq.Num(..)
+                                | hjq.Arr(..)
+                                | hjq.Obj(
+                                    ..,
+                                ) => return Error(runtime_err("split flags must be a string")),
+                        }
+                        let mut flags = parse_re_flags(fs)?
+                        flags.global = true
+                        let mut re = take_regex(mut st, ps, flags)?
+                        let found = regex_spans(mut re, hay)
+                        keep_regex(mut st, take re)
+                        let mut out: List[Value] = list.new()
+                        let mut last = 0u64
+                        for (start, end) in found? {
+                            list.push(mut out, Str(string.from(string.slice(hay, last, start))))
+                            last = end
+                        }
+                        list.push(
+                            mut out,
+                            Str(string.from(string.slice(hay, last, string.byte_len(hay)))),
+                        )
+                        let fl = emit(mut st, array(take out))?
+                        if fl != FlowNext {
+                            return Ok(fl)
+                        }
+                    }
+                }
+                return Ok(FlowNext)
+            }
+        },
+        "startswith" => {
+            if arity == 1 {
                 let Str(s) = input else {
                     return Error(runtime_err("startswith() requires string inputs"))
                 }
@@ -904,7 +964,9 @@ pub fn eval_builtin_ext(
                 }
                 return Ok(FlowNext)
             }
-            if (name == "strftime" || name == "strflocaltime") && arity == 1 {
+        },
+        "strftime" | "strflocaltime" => {
+            if arity == 1 {
                 let fmts = eval_collect(prog, args[0], input, env, mut st)?
                 for i in 0u64 .. list.len(fmts) {
                     let Str(fmt) = view fmts[i] else {
@@ -961,56 +1023,14 @@ pub fn eval_builtin_ext(
                 }
                 return Ok(FlowNext)
             }
-            if name == "split" && arity == 2 {
-                let Str(hay) = input else {
-                    return Error(runtime_err("split input must be a string"))
-                }
-                let pats = eval_collect(prog, args[0], input, env, mut st)?
-                let fvs = eval_collect(prog, args[1], input, env, mut st)?
-                for pi in 0u64 .. list.len(pats) {
-                    let Str(ps) = view pats[pi] else {
-                        return Error(runtime_err("split regex must be a string"))
-                    }
-                    for fi in 0u64 .. list.len(fvs) {
-                        let fs = match view fvs[fi] {
-                            Str(s) => clone(s),
-                            Null => string.new(),
-                            hjq.Bool(..)
-                                | hjq.Num(..)
-                                | hjq.Arr(..)
-                                | hjq.Obj(
-                                    ..,
-                                ) => return Error(runtime_err("split flags must be a string")),
-                        }
-                        let mut flags = parse_re_flags(fs)?
-                        flags.global = true
-                        let mut re = take_regex(mut st, ps, flags)?
-                        let found = regex_spans(mut re, hay)
-                        keep_regex(mut st, take re)
-                        let mut out: List[Value] = list.new()
-                        let mut last = 0u64
-                        for (start, end) in found? {
-                            list.push(mut out, Str(string.from(string.slice(hay, last, start))))
-                            last = end
-                        }
-                        list.push(
-                            mut out,
-                            Str(string.from(string.slice(hay, last, string.byte_len(hay)))),
-                        )
-                        let fl = emit(mut st, array(take out))?
-                        if fl != FlowNext {
-                            return Ok(fl)
-                        }
-                    }
-                }
-                return Ok(FlowNext)
-            }
         },
-        b't' => {
-            if name == "tostring" && arity == 0 {
+        "tostring" => {
+            if arity == 0 {
                 return emit(mut st, Str(val_tostring(input)))
             }
-            if name == "tonumber" && arity == 0 {
+        },
+        "tonumber" => {
+            if arity == 0 {
                 return match input {
                     Num(_, _) => emit(mut st, val_clone(input)),
                     Str(s) => match parse_json_str(s) {
@@ -1039,7 +1059,9 @@ pub fn eval_builtin_ext(
                     )),
                 }
             }
-            if name == "toboolean" && arity == 0 {
+        },
+        "toboolean" => {
+            if arity == 0 {
                 return match input {
                     Bool(b) => emit(mut st, Bool(b)),
                     Str(s) => {
@@ -1063,10 +1085,14 @@ pub fn eval_builtin_ext(
                     )),
                 }
             }
-            if name == "tojson" && arity == 0 {
+        },
+        "tojson" => {
+            if arity == 0 {
                 return emit(mut st, Str(format_compact(input)))
             }
-            if name == "trimstr" && arity == 1 {
+        },
+        "trimstr" => {
+            if arity == 1 {
                 let affixes = eval_collect(prog, args[0], input, env, mut st)?
                 for i in 0u64 .. list.len(affixes) {
                     let out_v = match (view input, view affixes[i]) {
@@ -1103,13 +1129,17 @@ pub fn eval_builtin_ext(
                 }
                 return Ok(FlowNext)
             }
-            if name == "trim" && arity == 0 {
+        },
+        "trim" => {
+            if arity == 0 {
                 let Str(s) = input else {
                     return Error(runtime_err("trim input must be a string"))
                 }
                 return emit(mut st, Str(trim_str(s, true, true)))
             }
-            if (name == "todate" || name == "todateiso8601") && arity == 0 {
+        },
+        "todate" | "todateiso8601" => {
+            if arity == 0 {
                 let Num(secs, _) = input else {
                     return Error(runtime_err("todate requires a numeric timestamp"))
                 }
