@@ -1,0 +1,69 @@
+name: Package laws
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '10 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: laws-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  laws:
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@07e61be25204fc951da2026d97851feec3e843e3
+    with:
+      seed: bootstrap-de549aea
+      seed-sha256: f5fd260944fcc4983cb5f7dc2e37b1dd50940adbcf2d210cf785aa9cec512a1c
+      paths: |
+        .
+      tests: |
+        .
+      required: |
+        local/hjq@0/hjq/array_consumers_match_materialization
+        local/hjq@0/hjq/array_containment_by_type
+        local/hjq@0/hjq/binary_stream_order_and_demand
+        local/hjq@0/hjq/decimal_literals_survive_until_arithmetic
+        local/hjq@0/hjq/decimal_order_and_binary_arithmetic
+        local/hjq@0/hjq/deferred_stream_branches
+        local/hjq@0/hjq/defs_closures_and_recursion
+        local/hjq@0/hjq/epoch_datetime_bounds_reject_out_of_range_seconds
+        local/hjq@0/hjq/errors_and_compile_checks
+        local/hjq@0/hjq/format_escape_runs
+        local/hjq@0/hjq/global_regex_character_offsets
+        local/hjq@0/hjq/incremental_frames_survive_compaction_and_escapes
+        local/hjq@0/hjq/indexed_deletions_follow_insertion_order
+        local/hjq@0/hjq/input_cursor_order_and_eof
+        local/hjq@0/hjq/json_lossy_strings_and_invalid_escapes
+        local/hjq@0/hjq/json_number_spellings_and_output_modes
+        local/hjq@0/hjq/json_stream_frame_prefixes
+        local/hjq@0/hjq/json_string_runs_and_escapes
+        local/hjq@0/hjq/literals_paths_and_streams
+        local/hjq@0/hjq/nested_value_arguments_restore_caller_frames
+        local/hjq@0/hjq/objects_interpolation_and_formats
+        local/hjq@0/hjq/ordered_key_streams_are_stable
+        local/hjq@0/hjq/overlapping_substrings_use_character_offsets
+        local/hjq@0/hjq/paths_assignments_and_builtins
+        local/hjq@0/hjq/projected_members_and_cartesian_results
+        local/hjq@0/hjq/projected_record_fallbacks
+        local/hjq@0/hjq/projection_rolls_back_before_reporting_parse_errors
+        local/hjq@0/hjq/projection_spans_follow_jq_values_and_output_modes
+        local/hjq@0/hjq/regex_flags_and_engine_invariants
+        local/hjq@0/hjq/regex_zero_width_utf8_and_lookaround_semantics
+        local/hjq@0/hjq/repeated_object_shapes_keep_members_exact
+        local/hjq@0/hjq/scaling_tail_calls_and_ownership
+        local/hjq@0/hjq/selection_materializes_complete_survivors
+        local/hjq@0/hjq/shared_array_updates_are_isolated
+        local/hjq@0/hjq/slices_alt_destructuring_and_depth_limits
+        local/hjq@0/hjq/sorted_string_keys_preserve_byte_order_and_stable_ties
+        local/hjq@0/hjq/std_helper_dedup_roundtrips
+        local/hjq@0/hjq/substitution_many_matches_preserves_gaps_and_tail
+        local/hjq@0/hjq/substitution_streams_branch_in_match_order
+        local/hjq@0/hjq/variables_destructuring_and_control
+      floors: '{".": 40}'

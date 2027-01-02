@@ -5,7 +5,7 @@ A genuine `jq` filter engine and CLI written in pure Hirsel — no `jq` subproce
 ## Build
 
 ```sh
-hirsel build . --release --grant Stdin --grant Stdout --grant Stderr --dir . -o target/bin/hjq
+hirsel build . --grant Stdin --grant Stdout --grant Stderr --dir . -o target/bin/hjq
 ```
 
 Or via the `Makefile`:
@@ -56,7 +56,7 @@ The `hjq` library module can be imported by other Hirsel packages:
 - `hjq.eval_stream(prog: Program, input: Value, vars: List[(String, Value)], emit: scoped fn(take v: Value) -> Result[Flow, EvalError]) -> Result[Flow, EvalError]`
 - `hjq.eval_json(filter: String, json_input: String) -> Result[List[String], String]`
 
-Evaluation functions carry Hirsel’s `waits` effect. The convenience functions above use an empty input cursor. For explicit pulls, set `eval_state_new().cursor` on a mutable state with `command_input` and use `eval_expr` or `eval_expr_owned`.
+The convenience functions above use an empty input cursor. For explicit pulls, set `eval_state_new().cursor` on a mutable state with `command_input` and use `eval_expr` or `eval_expr_owned`.
 
 ## Architecture
 
@@ -64,12 +64,12 @@ Evaluation functions carry Hirsel’s `waits` effect. The convenience functions 
 - `json_io.hirsel`: Streaming byte-level JSON framer (`find_next_json_value`), RFC 8259 parser with UTF-16 surrogate pairs and `jq` `NaN`/`Infinity` extensions, and compact/pretty/sorted/ASCII encoder.
 - `lexer.hirsel`, `ast.hirsel`, `parser.hirsel`: Arena-indexed lexer and recursive-descent parser with nested `"\(...)"` interpolation, flat sequential `def` lists, destructuring `?//`, and compile-time call validation.
 - `eval.hirsel`, `paths.hirsel`: Streaming callback evaluator with lexical scope frames, `label`/`break`, `try`/`catch`, `reduce`/`foreach`, `path`/`getpath`/`setpath`/`delpaths`, and full update/assignment operators (`=`, `|=`, `+=`, `-=`, `*=`, `/=`, `%=`, `//=`).
-- `builtins.hirsel`, `builtins_ext.hirsel`, `format.hirsel`, `regex.hirsel`: Core/collection/stream/math/UTC-datetime builtins, `@text`/`@json`/`@html`/`@uri`/`@urid`/`@csv`/`@tsv`/`@sh`/`@base64`/`@base64d` formatters, and a pure-Hirsel backtracking regex engine (`test`, `match`, `capture`, `scan`, `splits`, `split/2`, `sub`, `gsub`).
+- `builtins.hirsel`, `builtins_ext.hirsel`, `format.hirsel`, `regex.hirsel`: Core/collection/stream/math/UTC-datetime builtins, `@text`/`@json`/`@html`/`@uri`/`@urid`/`@csv`/`@tsv`/`@sh`/`@base64`/`@base64d` formatters, and regex builtins (`test`, `match`, `capture`, `scan`, `splits`, `split/2`, `sub`, `gsub`) backed by `hirsel.ai/regex@2`.
 
 ## Current Limitations
 
 - **Module imports (`import` / `include`)**: `-L DIR` is accepted on the CLI, but `import`/`include` statements explicitly fail with a compile error (exit 3).
 - **Arbitrary-precision decimals (`decnum`)**: literal comparisons and formatting preserve decimal precision. Arithmetic and comparisons involving a computed number use IEEE 754 `f64`.
 - **Environment & locale**: `$ENV` / `env` return `{}` (no ambient environment capability); `localtime`/`strflocaltime` operate in UTC; `strptime/1` is not yet implemented.
-- **Regex**: pure-Hirsel backtracking engine covers common PCRE/Oniguruma features (groups, named groups, character classes, quantifiers, anchors, flags `gimspnx`), but does not implement backreferences, lookbehind, or Unicode property escapes (`\p{...}`).
+- **Regex**: backed by `hirsel.ai/regex@2` (fast NFA with bounded backtracking fallback for groups, named groups, character classes, quantifiers, anchors, and flags `gimspnx`); does not implement backreferences, lookbehind, or Unicode property escapes (`\p{...}`).
 - **File operand scope**: when built with `--dir .`, positional file operands resolve relative to the working directory at startup.

@@ -8,7 +8,7 @@ RUN := python3 -B target/kjq/tools/conformance --jobs 4 --list --show 0
 
 build:
 	mkdir -p target/bin
-	$(HIRSEL) build . --release --grant Stdin --grant Stdout --grant Stderr --dir . -o $(HJ)
+	$(HIRSEL) build . --grant Stdin --grant Stdout --grant Stderr --dir . -o $(HJ)
 
 target/jq.src.tgz:
 	mkdir -p target
